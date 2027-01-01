@@ -1309,7 +1309,7 @@ class HomelabCoreTest {
     @Test
     fun backupCodecEncryptsRoundTripsAndRejectsBadInputs() {
         val sample = com.dev.kura.data.storage.HomelabBackupData(
-            config = DeviceEndpointConfig(
+            config = com.dev.kura.data.model.DeviceEndpointConfig(
                 ontUrl = "http://192.168.100.1",
                 switchUrl = "http://192.168.1.5",
                 openWrtWebUrl = "http://192.168.1.1",
