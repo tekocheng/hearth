@@ -131,6 +131,19 @@ class OpenWrtUbusClient(
         "Interface $clean restarted."
     }
 
+    suspend fun rebootSystem(
+        rawUrl: String,
+        username: String,
+        password: String,
+    ): String = withContext(Dispatchers.IO) {
+        val res = authedCall(rawUrl, username, password, "system", "reboot", buildJsonObject {})
+        if (res.statusCode != 0) {
+            throw IOException("OpenWrt system.reboot rejected (code ${res.statusCode}).")
+        }
+        clearSession()
+        "OpenWrt reboot command sent. Wait 30-60s, then refresh."
+    }
+
     suspend fun fetchDhcpConfig(
         rawUrl: String,
         username: String,
@@ -485,7 +498,7 @@ class OpenWrtUbusClient(
         val user = username.trim().ifEmpty { "root" }
         val genAtStart = sessionGeneration
 
-        var token = synchronized(this) {
+        val firstToken = synchronized(this) {
             cachedSession?.takeIf { it.url == url && it.username == user && it.password == password }?.token
         } ?: login(url, user, password).also { fresh ->
             synchronized(this) {
@@ -493,16 +506,29 @@ class OpenWrtUbusClient(
             }
         }
 
-        val firstPass = parseUbusCallResult(callUbus(url, token, obj, method, args))
-        if (firstPass.statusCode != UBUS_PERMISSION_DENIED) return firstPass
+        try {
+            val firstPass = parseUbusCallResult(callUbus(url, firstToken, obj, method, args))
+            if (firstPass.statusCode != UBUS_PERMISSION_DENIED) return firstPass
+        } catch (_: UbusAccessDeniedException) {
+            // Fall through to single relogin retry for expired sessions (JSON-RPC -32002).
+        }
 
         val retryGen = sessionGeneration
-        token = login(url, user, password).also { fresh ->
+        val siblingToken = synchronized(this) {
+            val cur = cachedSession
+            if (cur != null && cur.url == url && cur.username == user && cur.password == password && cur.token != firstToken) {
+                cur.token
+            } else {
+                if (cur?.token == firstToken) cachedSession = null
+                null
+            }
+        }
+        val retryToken = siblingToken ?: login(url, user, password).also { fresh ->
             synchronized(this) {
                 if (sessionGeneration == retryGen) cachedSession = CachedSession(url, user, password, fresh)
             }
         }
-        return parseUbusCallResult(callUbus(url, token, obj, method, args))
+        return parseUbusCallResult(callUbus(url, retryToken, obj, method, args))
     }
 
     fun clearSession() {
@@ -558,8 +584,11 @@ class OpenWrtUbusClient(
 
     data class UbusCallResult(val statusCode: Int, val payload: JsonObject?)
 
+    private class UbusAccessDeniedException(message: String) : IOException(message)
+
     companion object {
         const val ANONYMOUS_SESSION = "00000000000000000000000000000000"
+        private const val JSONRPC_ACCESS_DENIED = -32002
         private const val UBUS_PERMISSION_DENIED = 6
         private const val UBUS_NO_DATA = 5
         private const val UBUS_NOT_FOUND = 4
@@ -803,8 +832,13 @@ class OpenWrtUbusClient(
         fun parseUbusCallResult(rawJson: String): UbusCallResult {
             val root = LabHttp.json.parseToJsonElement(rawJson).jsonObject
             root["error"]?.let { errElem ->
-                val msg = (errElem as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+                val errObj = errElem as? JsonObject
+                val code = errObj?.get("code")?.jsonPrimitive?.intOrNull
+                val msg = errObj?.get("message")?.jsonPrimitive?.contentOrNull
                     ?: errElem.toString()
+                if (code == JSONRPC_ACCESS_DENIED || msg.equals("Access denied", ignoreCase = true)) {
+                    throw UbusAccessDeniedException("OpenWrt ubus error: $msg")
+                }
                 throw IOException("OpenWrt ubus error: $msg")
             }
             val resultArr: JsonArray = root["result"]?.jsonArray

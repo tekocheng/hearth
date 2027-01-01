@@ -15,8 +15,11 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import kotlin.coroutines.cancellation.CancellationException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -141,6 +144,50 @@ class ArmbianSshClient {
                 throw IOException("Unexpected SSH response: ${raw.trim().take(120)}")
             }
             "Connected to ${target.display} ($info)."
+        } finally {
+            runCatching { channel?.disconnect() }
+            runCatching { session.disconnect() }
+        }
+    }
+
+    suspend fun rebootHost(
+        target: SshTarget,
+        credentials: SshCredentials,
+        knownHost: SshKnownHost?,
+    ): String = withContext(Dispatchers.IO) {
+        val session = connectAuthenticatedSession(target, credentials, knownHost)
+        var channel: ChannelExec? = null
+        val outBuf = ByteArrayOutputStream()
+        val errBuf = ByteArrayOutputStream()
+        try {
+            channel = session.openChannel("exec") as ChannelExec
+            channel.setCommand("systemctl reboot || sudo -n reboot || reboot")
+            channel.setOutputStream(outBuf)
+            channel.setErrStream(errBuf)
+            channel.connect(CONNECT_TIMEOUT_MS)
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (!channel.isClosed && System.currentTimeMillis() < deadline) {
+                delay(100L)
+            }
+            val exitStatus = if (channel.isClosed) channel.exitStatus else 0
+            val errText = errBuf.toString(Charsets.UTF_8.name()).trim()
+            val outText = outBuf.toString(Charsets.UTF_8.name()).trim()
+            // Exit status -1 can happen if sshd drops immediately during reboot; fail only on real nonzero exit or stderr.
+            if (exitStatus > 0) {
+                val detail = errText.ifBlank { outText }.take(180)
+                throw IOException(
+                    if (detail.isNotEmpty()) "Armbian reboot failed (exit $exitStatus): $detail"
+                    else "Armbian reboot failed (exit $exitStatus).",
+                )
+            }
+            if (exitStatus == -1 && errText.isNotEmpty()) {
+                throw IOException("Armbian reboot failed: ${errText.take(180)}")
+            }
+            "Armbian reboot command sent to ${target.display}. Wait 30-60s, then refresh."
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            throw mapSshException(err, target)
         } finally {
             runCatching { channel?.disconnect() }
             runCatching { session.disconnect() }

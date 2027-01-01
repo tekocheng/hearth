@@ -132,6 +132,10 @@ sealed interface PendingConfirm {
         val interfaceName: String,
         val action: InterfacePowerAction,
     ) : PendingConfirm
+
+    data object RebootOpenWrt : PendingConfirm
+
+    data object RebootArmbian : PendingConfirm
 }
 
 data class PendingSshTrust(
@@ -218,6 +222,7 @@ data class HomelabUiState(
     val openWrtFirewallError: String? = null,
     val openWrtLoading: Boolean = false,
     val openWrtBusySection: String? = null,
+    val rebootingArmbian: Boolean = false,
     val openWrtError: String? = null,
     val testingKey: String? = null,
     val testResults: Map<String, String> = emptyMap(),

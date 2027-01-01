@@ -713,6 +713,47 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun requestRebootOpenWrt() {
+        if (_uiState.value.openWrtBusySection != null) return
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.RebootOpenWrt) }
+    }
+
+    fun requestRebootArmbian() {
+        val state = _uiState.value
+        if (state.rebootingArmbian) return
+        val (_, creds) = try {
+            ArmbianSshClient.resolveEndpoint(SshProfile.ARMBIAN, state.config, state.secrets)
+        } catch (err: Throwable) {
+            postNotice(err.message ?: "Armbian SSH target not configured.")
+            return
+        }
+        if (!ArmbianSshClient.hasCredentials(creds.authMode, creds.password, creds.privateKey)) {
+            postNotice("Set the Armbian SSH password or OpenSSH private key in Settings first.")
+            return
+        }
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.RebootArmbian) }
+    }
+
+    private fun executeRebootArmbian() {
+        val state = _uiState.value
+        viewModelScope.launch {
+            _uiState.update { it.copy(rebootingArmbian = true) }
+            try {
+                val (target, creds) = ArmbianSshClient.resolveEndpoint(SshProfile.ARMBIAN, state.config, state.secrets)
+                val known = store.getKnownHosts()[target.hostPortKey]
+                postNotice(sshClient.rebootHost(target, creds, known))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: HostKeyTrustRequiredException) {
+                postNotice("SSH host key not trusted yet. Open Terminal and connect to Armbian first to verify the key.")
+            } catch (err: Throwable) {
+                postNotice(err.message ?: "Failed to reboot Armbian.")
+            } finally {
+                _uiState.update { it.copy(rebootingArmbian = false) }
+            }
+        }
+    }
+
     fun requestContainerAction(container: DockerContainerItem, action: ContainerPowerAction) {
         if (action == ContainerPowerAction.START) {
             executeContainerAction(container, action)
@@ -906,6 +947,8 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             is PendingConfirm.SaveSqmQueue -> openWrtActions.executeSaveSqmQueue(pending)
             is PendingConfirm.ToggleFirewallEntry -> openWrtActions.executeToggleFirewallEntry(pending)
             is PendingConfirm.InterfaceAction -> openWrtActions.executeInterfaceAction(pending)
+            PendingConfirm.RebootOpenWrt -> openWrtActions.executeRebootOpenWrt()
+            PendingConfirm.RebootArmbian -> executeRebootArmbian()
         }
     }
 

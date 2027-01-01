@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -52,7 +53,7 @@ import com.dev.kura.data.model.SshProfile
 import com.dev.kura.data.network.ArmbianSshClient
 import com.dev.kura.ui.theme.LocalLabSemanticColors
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StatusTab(
     state: HomelabUiState,
@@ -67,6 +68,11 @@ fun StatusTab(
     val onlineFraction = if (configuredCount == 0) 0f else onlineCount.toFloat() / configuredCount.toFloat()
     val armbianFallbackUrl = ArmbianSshClient.fallbackUrlFor(SshProfile.ARMBIAN, state.config)
     val openWrtFallbackUrl = ArmbianSshClient.fallbackUrlFor(SshProfile.OPENWRT, state.config)
+    val hasArmbianSsh = ArmbianSshClient.hasCredentials(
+        state.config.armbianSshAuthMode,
+        state.secrets.armbianSshPassword,
+        state.secrets.armbianSshPrivateKey,
+    ) && (state.config.armbianSshTarget.isNotBlank() || armbianFallbackUrl.isNotBlank())
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -169,7 +175,7 @@ fun StatusTab(
                 }
             },
         )
-        OpsPanel(loading = state.glancesLoading) {
+        OpsPanel(loading = state.glancesLoading || state.rebootingArmbian) {
             when {
                 state.config.glancesUrl.isBlank() -> {
                     Column(
@@ -257,6 +263,24 @@ fun StatusTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+            if (hasArmbianSsh) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    OpsQuietButton(
+                        text = "Reboot",
+                        icon = Icons.Rounded.RestartAlt,
+                        color = MaterialTheme.colorScheme.error,
+                        enabled = !state.rebootingArmbian,
+                        onClick = vm::requestRebootArmbian,
                     )
                 }
             }

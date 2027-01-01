@@ -232,4 +232,27 @@ internal class OpenWrtActions(
             )
         }
     }
+
+    fun executeRebootOpenWrt() {
+        val state = uiState.value
+        scope.launch {
+            uiState.update { it.copy(openWrtBusySection = "system:reboot") }
+            try {
+                // Skip refreshOverview() here because the router is shutting down immediately.
+                postNotice(
+                    openWrt.rebootSystem(
+                        rawUrl = state.config.openWrtUbusUrl,
+                        username = state.config.openWrtUsername,
+                        password = state.secrets.openWrtPassword,
+                    ),
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                postNotice(err.message ?: "Failed to reboot OpenWrt.")
+            } finally {
+                uiState.update { it.copy(openWrtBusySection = null) }
+            }
+        }
+    }
 }

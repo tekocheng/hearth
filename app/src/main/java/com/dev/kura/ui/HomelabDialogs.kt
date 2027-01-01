@@ -227,6 +227,18 @@ internal fun ConfirmDialog(
                 pending.action == InterfacePowerAction.STOP || isLan,
             )
         }
+        PendingConfirm.RebootOpenWrt -> DialogSpec(
+            "Reboot OpenWrt?",
+            "Calls ubus system.reboot on your router. Internet (PPPoE), DHCP, and LAN access will drop for about 30-60 seconds.",
+            "Reboot",
+            true,
+        )
+        PendingConfirm.RebootArmbian -> DialogSpec(
+            "Reboot Armbian?",
+            "Runs systemctl reboot over SSH on your Armbian host. Docker containers, DNS (Pi-hole / AdGuard), and SSH will drop for about 30-60 seconds.",
+            "Reboot",
+            true,
+        )
     }
 
     AlertDialog(

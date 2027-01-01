@@ -1230,6 +1230,58 @@ class HomelabCoreTest {
         assertTrue(rpcCalls.any { it.contains(""""uci","delete"""") && it.contains("cfg02host") })
     }
 
+    @Test
+    fun openWrtReloginsOnJsonRpcAccessDeniedAndReboots() {
+        var loginCount = 0
+        var boardCount = 0
+        val rpcCalls = mutableListOf<String>()
+        val client = OpenWrtUbusClient { uri ->
+            val buf = java.io.ByteArrayOutputStream()
+            object : FakeHttpUrlConnection(uri, mutableMapOf(), 200, "{}") {
+                override fun getOutputStream(): java.io.OutputStream = buf
+                override fun getInputStream(): java.io.InputStream {
+                    val sent = buf.toString(Charsets.UTF_8.name())
+                    rpcCalls += sent
+                    val reply = when {
+                        sent.contains(""""session","login"""") -> {
+                            loginCount += 1
+                            """{"jsonrpc":"2.0","id":1,"result":[0,{"ubus_rpc_session":"tok$loginCount"}]}"""
+                        }
+                        sent.contains(""""system","board"""") -> {
+                            boardCount += 1
+                            if (boardCount == 1) {
+                                """{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Access denied"}}"""
+                            } else {
+                                """{"jsonrpc":"2.0","id":1,"result":[0,{"hostname":"OpenWrt","model":"Test"}]}"""
+                            }
+                        }
+                        sent.contains(""""system","reboot"""") ->
+                            """{"jsonrpc":"2.0","id":1,"result":[0,{}]}"""
+                        else -> """{"jsonrpc":"2.0","id":1,"result":[0,{}]}"""
+                    }
+                    return reply.toByteArray(Charsets.UTF_8).inputStream()
+                }
+            }
+        }
+        val board = kotlinx.coroutines.runBlocking {
+            client.fetchBoardAndInfo("http://192.168.1.1/ubus", "root", "pw")
+        }
+        assertEquals("OpenWrt", board.hostname)
+        assertEquals(2, loginCount)
+        assertTrue(rpcCalls.any { it.contains("tok2") && it.contains(""""system","board"""") })
+
+        val rebootMsg = kotlinx.coroutines.runBlocking {
+            client.rebootSystem("http://192.168.1.1/ubus", "root", "pw")
+        }
+        assertTrue(rebootMsg.contains("reboot"))
+        assertTrue(rpcCalls.any { it.contains(""""system","reboot"""") })
+
+        kotlinx.coroutines.runBlocking {
+            client.fetchBoardAndInfo("http://192.168.1.1/ubus", "root", "pw")
+        }
+        assertEquals(3, loginCount)
+    }
+
     private open class FakeHttpUrlConnection(
         uri: URI,
         private val headersCaptured: MutableMap<String, String>,

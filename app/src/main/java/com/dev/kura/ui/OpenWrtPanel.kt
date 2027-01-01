@@ -120,7 +120,7 @@ fun OpenWrtPanel(
     if (state.openWrtSection == OpenWrtSection.SYSTEM) {
     state.openWrtBoard?.let { b ->
         SectionLabel("OpenWrt router")
-        OpsPanel {
+        OpsPanel(loading = state.openWrtBusySection == "system:reboot") {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -173,11 +173,23 @@ fun OpenWrtPanel(
                         )
                     }
                 }
-                OpsOutlinedButton(
-                    text = "Check Tailscale (SSH)",
-                    icon = Icons.Rounded.Terminal,
-                    onClick = { vm.openSshTerminal("tailscale status", SshProfile.OPENWRT) },
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    OpsOutlinedButton(
+                        text = "Check Tailscale (SSH)",
+                        icon = Icons.Rounded.Terminal,
+                        onClick = { vm.openSshTerminal("tailscale status", SshProfile.OPENWRT) },
+                    )
+                    OpsQuietButton(
+                        text = "Reboot",
+                        icon = Icons.Rounded.RestartAlt,
+                        color = MaterialTheme.colorScheme.error,
+                        enabled = state.openWrtBusySection == null,
+                        onClick = vm::requestRebootOpenWrt,
+                    )
+                }
             }
         }
     }
