@@ -16,6 +16,7 @@ import com.dev.hearth.data.network.PiholeV6Client
 import com.dev.hearth.data.network.PortainerClient
 import com.dev.hearth.data.network.RegistryUpdateChecker
 import com.dev.hearth.ui.HearthFormat
+import kotlinx.coroutines.async
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1423,10 +1424,10 @@ class HearthCoreTest {
             }
         }
         kotlinx.coroutines.runBlocking {
-            val j1 = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+            val j1 = async(kotlinx.coroutines.Dispatchers.IO) {
                 sharedClient.fetchBoardAndInfo("http://192.168.1.1/ubus", "root", "pw")
             }
-            val j2 = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+            val j2 = async(kotlinx.coroutines.Dispatchers.IO) {
                 sharedClient.fetchInterfaces("http://192.168.1.1/ubus", "root", "pw")
             }
             j1.await()
@@ -1461,10 +1462,10 @@ class HearthCoreTest {
             }
         }
         kotlinx.coroutines.runBlocking {
-            val p1 = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+            val p1 = async(kotlinx.coroutines.Dispatchers.IO) {
                 phClient.fetchSummary("http://192.168.1.2", "pw")
             }
-            val p2 = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+            val p2 = async(kotlinx.coroutines.Dispatchers.IO) {
                 phClient.fetchSummary("http://192.168.1.2", "pw")
             }
             p1.await()
