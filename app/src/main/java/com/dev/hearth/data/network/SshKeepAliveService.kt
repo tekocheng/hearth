@@ -21,11 +21,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -35,8 +37,13 @@ object SshSessionHub {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = ArmbianSshClient()
     private val buffer = TerminalTextBuffer()
+    private val sessionLock = Any()
+    private val flushScheduled = AtomicBoolean(false)
+    @Volatile
     private var appContext: Context? = null
+    @Volatile
     private var activeSession: SshLiveSession? = null
+    @Volatile
     private var connectJob: Job? = null
 
     private val _state = MutableStateFlow(SshTerminalState())
@@ -50,6 +57,14 @@ object SshSessionHub {
         appContext = context.applicationContext
     }
 
+    private fun flushBufferNow() {
+        flushScheduled.set(false)
+        val (text, runs) = synchronized(buffer) {
+            buffer.snapshot() to buffer.snapshotStyled()
+        }
+        _state.update { it.copy(output = text, styledOutput = runs) }
+    }
+
     fun connect(
         target: SshTarget,
         credentials: SshCredentials,
@@ -57,98 +72,132 @@ object SshSessionHub {
         initialCommand: String?,
         onTrustRequired: (HostKeyTrustRequiredException) -> Unit,
     ) {
-        connectJob?.cancel()
-        val prevSession = activeSession
+        val prevSession: SshLiveSession?
         val prevState = _state.value
-        pendingInitialCommand = initialCommand
-
-        _state.update {
-            it.copy(
-                connecting = true,
-                awaitingTrust = false,
-                error = null,
-            )
-        }
-
-        val job = scope.launch {
-            try {
-                // Connect and verify TOFU before closing the existing session so a canceled trust prompt keeps it alive.
-                val live = client.openInteractiveSession(target, credentials, knownHost, initialCommand)
-                if (connectJob !== coroutineContext[Job]) {
-                    live.close()
-                    return@launch
-                }
-                prevSession?.close()
-                activeSession = live
-                synchronized(buffer) { buffer.clear() }
-                _state.value = SshTerminalState(
-                    targetLabel = target.display,
-                    initialCommand = initialCommand,
-                    connecting = false,
-                    connected = true,
+        val job: Job
+        synchronized(sessionLock) {
+            connectJob?.cancel()
+            prevSession = activeSession
+            pendingInitialCommand = initialCommand
+            _state.update {
+                it.copy(
+                    connecting = true,
                     awaitingTrust = false,
-                    output = "",
-                    styledOutput = emptyList(),
                     error = null,
                 )
-                appContext?.let { SshKeepAliveService.start(it, target.display) }
-                live.startReading(
-                    onChunk = { chunk ->
-                        val (text, runs) = synchronized(buffer) {
-                            buffer.append(chunk)
-                            buffer.snapshot() to buffer.snapshotStyled()
+            }
+            job = scope.launch {
+                val myJob = coroutineContext[Job]
+                try {
+                    // Connect and verify TOFU before closing the existing session so a canceled trust prompt keeps it alive.
+                    val live = client.openInteractiveSession(target, credentials, knownHost, initialCommand)
+                    val accepted = synchronized(sessionLock) {
+                        if (connectJob !== myJob) {
+                            false
+                        } else {
+                            activeSession = live
+                            true
                         }
-                        _state.update { it.copy(output = text, styledOutput = runs) }
-                    },
-                    onClosed = { err ->
-                        if (activeSession === live) {
-                            activeSession = null
-                            _state.update {
-                                it.copy(
-                                    connecting = false,
-                                    connected = false,
-                                    error = err?.message,
-                                )
-                            }
-                            appContext?.let(SshKeepAliveService::stop)
-                        }
-                    },
-                )
-            } catch (_: CancellationException) {
-                // Superseded by a newer connect or explicit disconnect.
-            } catch (trust: HostKeyTrustRequiredException) {
-                if (connectJob !== coroutineContext[Job]) return@launch
-                _state.update {
-                    it.copy(
+                    }
+                    if (!accepted) {
+                        live.close()
+                        return@launch
+                    }
+                    prevSession?.close()
+                    synchronized(buffer) { buffer.clear() }
+                    flushScheduled.set(false)
+                    _state.value = SshTerminalState(
+                        targetLabel = target.display,
+                        initialCommand = initialCommand,
                         connecting = false,
-                        connected = activeSession?.isConnected == true,
-                        awaitingTrust = true,
-                    )
-                }
-                onTrustRequired(trust)
-            } catch (err: Throwable) {
-                if (connectJob !== coroutineContext[Job]) return@launch
-                val stillAlive = activeSession?.isConnected == true
-                _state.update {
-                    it.copy(
-                        targetLabel = if (stillAlive) prevState.targetLabel else target.display,
-                        connecting = false,
-                        connected = stillAlive,
+                        connected = true,
                         awaitingTrust = false,
-                        error = err.message ?: "Failed to open SSH session.",
+                        output = "",
+                        styledOutput = emptyList(),
+                        error = null,
                     )
+                    appContext?.let { SshKeepAliveService.start(it, target.display) }
+                    live.startReading(
+                        onChunk = { chunk ->
+                            if (synchronized(sessionLock) { activeSession === live }) {
+                                synchronized(buffer) { buffer.append(chunk) }
+                                // Coalesce rapid SSH output so heavy logs do not rebuild 800 styled lines per 4 KB chunk.
+                                if (flushScheduled.compareAndSet(false, true)) {
+                                    scope.launch {
+                                        delay(40L)
+                                        flushBufferNow()
+                                    }
+                                }
+                            }
+                        },
+                        onClosed = { err ->
+                            val cleared = synchronized(sessionLock) {
+                                if (activeSession === live) {
+                                    activeSession = null
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (cleared) {
+                                flushBufferNow()
+                                _state.update {
+                                    it.copy(
+                                        connecting = false,
+                                        connected = false,
+                                        error = err?.message,
+                                    )
+                                }
+                                appContext?.let(SshKeepAliveService::stop)
+                            }
+                        },
+                    )
+                } catch (_: CancellationException) {
+                    // Superseded by a newer connect or explicit disconnect.
+                } catch (trust: HostKeyTrustRequiredException) {
+                    val isCurrent = synchronized(sessionLock) { connectJob === myJob }
+                    if (!isCurrent) return@launch
+                    val stillAlive = synchronized(sessionLock) { activeSession?.isConnected == true }
+                    _state.update {
+                        it.copy(
+                            connecting = false,
+                            connected = stillAlive,
+                            awaitingTrust = true,
+                        )
+                    }
+                    onTrustRequired(trust)
+                } catch (err: Throwable) {
+                    val isCurrent = synchronized(sessionLock) { connectJob === myJob }
+                    if (!isCurrent) return@launch
+                    val stillAlive = synchronized(sessionLock) { activeSession?.isConnected == true }
+                    _state.update {
+                        it.copy(
+                            targetLabel = if (stillAlive) prevState.targetLabel else target.display,
+                            connecting = false,
+                            connected = stillAlive,
+                            awaitingTrust = false,
+                            error = err.message ?: "Failed to open SSH session.",
+                        )
+                    }
                 }
             }
+            connectJob = job
         }
-        connectJob = job
     }
 
     fun sendRaw(bytes: ByteArray) {
-        val session = activeSession ?: return
+        val session = synchronized(sessionLock) { activeSession } ?: return
         scope.launch {
             runCatching { session.sendBytes(bytes) }.onFailure { err ->
-                if (activeSession === session) {
-                    activeSession = null
+                val cleared = synchronized(sessionLock) {
+                    if (activeSession === session) {
+                        activeSession = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (cleared) {
                     _state.update { it.copy(connected = false, error = err.message) }
                     appContext?.let(SshKeepAliveService::stop)
                 }
@@ -157,11 +206,8 @@ object SshSessionHub {
     }
 
     fun clearOutput() {
-        val (text, runs) = synchronized(buffer) {
-            buffer.clear()
-            buffer.snapshot() to buffer.snapshotStyled()
-        }
-        _state.update { it.copy(output = text, styledOutput = runs) }
+        synchronized(buffer) { buffer.clear() }
+        flushBufferNow()
     }
 
     fun markTrustDismissed(message: String) {
@@ -173,11 +219,17 @@ object SshSessionHub {
     }
 
     fun disconnect(stopService: Boolean = true) {
-        connectJob?.cancel()
-        connectJob = null
-        activeSession?.close()
-        activeSession = null
-        pendingInitialCommand = null
+        val oldJob: Job?
+        val oldSession: SshLiveSession?
+        synchronized(sessionLock) {
+            oldJob = connectJob
+            connectJob = null
+            oldSession = activeSession
+            activeSession = null
+            pendingInitialCommand = null
+        }
+        oldJob?.cancel()
+        oldSession?.close()
         _state.update {
             it.copy(
                 connecting = false,

@@ -11,6 +11,7 @@ import com.dev.hearth.data.model.PortainerStackDto
 import com.dev.hearth.data.model.PortainerStackFileDto
 import com.dev.hearth.data.model.StackEnvDto
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
@@ -402,6 +403,50 @@ class PortainerClient(
         }
 
         var newContainerId: String? = null
+        suspend fun runRollback(): String = withContext(NonCancellable) {
+            val rollbackNotes = mutableListOf<String>()
+            newContainerId?.let { badId ->
+                runCatching {
+                    val encBad = LabHttp.encodePathSegment(badId)
+                    LabHttp.execute(
+                        url = "$base/api/endpoints/$endpointId/docker/containers/$encBad?force=1",
+                        method = "DELETE",
+                        headers = headers,
+                        connectionFactory = connectionFactory,
+                    ).use { it.readBoundedBytes(32 * 1024L, "rollback delete") }
+                }.onFailure { rollbackNotes += "deleting new container failed (${it.message})" }
+            }
+            val renamedBack = runCatching {
+                LabHttp.execute(
+                    url = "$base/api/endpoints/$endpointId/docker/containers/$encOldId/rename?name=${LabHttp.encodeQueryComponent(origName)}",
+                    method = "POST",
+                    headers = headers,
+                    connectionFactory = connectionFactory,
+                ).use { resp ->
+                    resp.readBoundedBytes(32 * 1024L, "rollback rename")
+                    if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                }
+            }.onFailure { rollbackNotes += "rename restore failed (${it.message})" }.isSuccess
+
+            if (wasRunning) {
+                runCatching {
+                    LabHttp.execute(
+                        url = "$base/api/endpoints/$endpointId/docker/containers/$encOldId/start",
+                        method = "POST",
+                        headers = headers,
+                        connectionFactory = connectionFactory,
+                    ).use { resp ->
+                        resp.readBoundedBytes(32 * 1024L, "rollback start")
+                        if (!resp.isSuccessful && resp.code != 304) throw IOException("HTTP ${resp.code}")
+                    }
+                }.onFailure { rollbackNotes += "start restore failed (${it.message})" }
+            }
+            if (rollbackNotes.isEmpty()) {
+                if (renamedBack) "Old container restored." else "Check old container status."
+            } else {
+                "Rollback notes: ${rollbackNotes.joinToString("; ")}."
+            }
+        }
         try {
             if (wasRunning) {
                 onProgress("Stopping old container...")
@@ -452,50 +497,10 @@ class PortainerClient(
                 }
             }
         } catch (ce: CancellationException) {
+            runRollback()
             throw ce
         } catch (err: Throwable) {
-            val rollbackNotes = mutableListOf<String>()
-            newContainerId?.let { badId ->
-                runCatching {
-                    val encBad = LabHttp.encodePathSegment(badId)
-                    LabHttp.execute(
-                        url = "$base/api/endpoints/$endpointId/docker/containers/$encBad?force=1",
-                        method = "DELETE",
-                        headers = headers,
-                        connectionFactory = connectionFactory,
-                    ).use { it.readBoundedBytes(32 * 1024L, "rollback delete") }
-                }.onFailure { rollbackNotes += "deleting new container failed (${it.message})" }
-            }
-            val renamedBack = runCatching {
-                LabHttp.execute(
-                    url = "$base/api/endpoints/$endpointId/docker/containers/$encOldId/rename?name=${LabHttp.encodeQueryComponent(origName)}",
-                    method = "POST",
-                    headers = headers,
-                    connectionFactory = connectionFactory,
-                ).use { resp ->
-                    resp.readBoundedBytes(32 * 1024L, "rollback rename")
-                    if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-                }
-            }.onFailure { rollbackNotes += "rename restore failed (${it.message})" }.isSuccess
-
-            if (wasRunning) {
-                runCatching {
-                    LabHttp.execute(
-                        url = "$base/api/endpoints/$endpointId/docker/containers/$encOldId/start",
-                        method = "POST",
-                        headers = headers,
-                        connectionFactory = connectionFactory,
-                    ).use { resp ->
-                        resp.readBoundedBytes(32 * 1024L, "rollback start")
-                        if (!resp.isSuccessful && resp.code != 304) throw IOException("HTTP ${resp.code}")
-                    }
-                }.onFailure { rollbackNotes += "start restore failed (${it.message})" }
-            }
-            val suffix = if (rollbackNotes.isEmpty()) {
-                if (renamedBack) "Old container restored." else "Check old container status."
-            } else {
-                "Rollback notes: ${rollbackNotes.joinToString("; ")}."
-            }
+            val suffix = runRollback()
             throw IOException("${err.message} $suffix", err)
         }
 

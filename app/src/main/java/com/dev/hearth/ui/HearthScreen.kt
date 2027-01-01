@@ -392,8 +392,8 @@ private fun OpsBottomBar(
     val cs = MaterialTheme.colorScheme
     val isDark = cs.background.luminance() < 0.5f
 
-    // Compact floating frosted capsule using MaterialTheme tokens across all 5 tabs so Monet applies everywhere.
-    val dockSurface = cs.surfaceContainer.copy(alpha = if (isDark) 0.88f else 0.90f)
+    // Nearly opaque capsule so scrolled rows do not bleed behind icons and labels (Compose Surface lacks backdrop blur).
+    val dockSurface = cs.surfaceContainer.copy(alpha = 0.97f)
     val rimTop = if (isDark) cs.outlineVariant.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.92f)
     val rimBottom = if (isDark) cs.outline.copy(alpha = 0.22f) else cs.outlineVariant.copy(alpha = 0.55f)
     val activePillBg = cs.primaryContainer.copy(alpha = if (isDark) 0.78f else 0.88f)

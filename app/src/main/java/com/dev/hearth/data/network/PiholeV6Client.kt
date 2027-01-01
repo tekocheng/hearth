@@ -31,6 +31,9 @@ class PiholeV6Client(
         val csrf: String?,
     )
 
+    private val sessionLock = Any()
+    private val loginLock = Any()
+    @Volatile
     private var cachedSession: CachedSession? = null
     @Volatile
     private var sessionGeneration: Long = 0L
@@ -119,7 +122,7 @@ class PiholeV6Client(
             }
         }
 
-    fun invalidateSessionSync(): Pair<String, String?>? = synchronized(this) {
+    fun invalidateSessionSync(): Pair<String, String?>? = synchronized(sessionLock) {
         sessionGeneration += 1L
         val old = cachedSession
         cachedSession = null
@@ -134,6 +137,39 @@ class PiholeV6Client(
         }
     }
 
+    private fun getOrLoginSession(
+        base: String,
+        password: String,
+        rejectedSid: String? = null,
+    ): CachedSession {
+        synchronized(sessionLock) {
+            val cur = cachedSession
+            if (cur != null && cur.baseUrl == base && cur.password == password && cur.sid != rejectedSid) {
+                return cur
+            }
+        }
+        // Serialize logins so concurrent 401s reuse the fresh session instead of leaking orphaned Pi-hole SIDs.
+        synchronized(loginLock) {
+            val genAtStart = synchronized(sessionLock) {
+                val cur = cachedSession
+                if (cur != null && cur.baseUrl == base && cur.password == password && cur.sid != rejectedSid) {
+                    return cur
+                }
+                if (rejectedSid != null && cur?.sid == rejectedSid) {
+                    cachedSession = null
+                }
+                sessionGeneration
+            }
+            val fresh = authenticate(base, password)
+            synchronized(sessionLock) {
+                if (sessionGeneration == genAtStart) {
+                    cachedSession = fresh
+                }
+            }
+            return fresh
+        }
+    }
+
     private fun authedRequest(
         base: String,
         password: String,
@@ -143,25 +179,12 @@ class PiholeV6Client(
         readTimeoutMs: Int = 20_000,
         tailOnly: Boolean = false,
     ): String {
-        val genAtStart = sessionGeneration
-        var session = synchronized(this) {
-            cachedSession?.takeIf { it.baseUrl == base && it.password == password }
-        } ?: authenticate(base, password).also { fresh ->
-            synchronized(this) {
-                if (sessionGeneration == genAtStart) cachedSession = fresh
-            }
-        }
-
+        val firstSession = getOrLoginSession(base, password)
         return try {
-            executeWithSession(base, session, method, path, jsonBody, readTimeoutMs, tailOnly)
-        } catch (authErr: UnauthorizedException) {
-            val retryGen = sessionGeneration
-            session = authenticate(base, password).also { fresh ->
-                synchronized(this) {
-                    if (sessionGeneration == retryGen) cachedSession = fresh
-                }
-            }
-            executeWithSession(base, session, method, path, jsonBody, readTimeoutMs, tailOnly)
+            executeWithSession(base, firstSession, method, path, jsonBody, readTimeoutMs, tailOnly)
+        } catch (_: UnauthorizedException) {
+            val retrySession = getOrLoginSession(base, password, rejectedSid = firstSession.sid)
+            executeWithSession(base, retrySession, method, path, jsonBody, readTimeoutMs, tailOnly)
         }
     }
 

@@ -167,8 +167,8 @@ class ArmbianSshClient {
             channel.setOutputStream(outBuf)
             channel.setErrStream(errBuf)
             channel.connect(CONNECT_TIMEOUT_MS)
-            val deadline = System.currentTimeMillis() + 3_000L
-            while (!channel.isClosed && System.currentTimeMillis() < deadline) {
+            val deadline = System.nanoTime() + 3_000_000_000L
+            while (!channel.isClosed && System.nanoTime() < deadline) {
                 delay(100L)
             }
             val exitStatus = if (channel.isClosed) channel.exitStatus else 0
@@ -302,8 +302,8 @@ class ArmbianSshClient {
                 prompt: Array<out String>?,
                 echo: BooleanArray?,
             ): Array<String>? {
-                if (authPassword == null || prompt.isNullOrEmpty()) return null
-                return Array(prompt.size) { authPassword }
+                if (authPassword == null || !isSafeSinglePasswordPrompt(prompt, echo)) return null
+                return arrayOf(authPassword)
             }
         }
 
@@ -494,6 +494,9 @@ class ArmbianSshClient {
                 SshAuthMode.PASSWORD -> secretsPassword.isNotEmpty()
                 SshAuthMode.OPENSSH_KEY -> secretsKey.isNotBlank()
             }
+
+        internal fun isSafeSinglePasswordPrompt(prompt: Array<out String>?, echo: BooleanArray?): Boolean =
+            prompt != null && prompt.size == 1 && echo?.getOrNull(0) == false
     }
 }
 

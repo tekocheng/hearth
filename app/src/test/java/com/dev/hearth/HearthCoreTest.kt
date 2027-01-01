@@ -7,6 +7,7 @@ import com.dev.hearth.data.model.PortainerEndpointDto
 import com.dev.hearth.data.model.PortainerStackDto
 import com.dev.hearth.data.model.StackEnvDto
 import com.dev.hearth.data.network.AdGuardClient
+import com.dev.hearth.data.network.ArmbianSshClient
 import com.dev.hearth.data.network.GlancesClient
 import com.dev.hearth.data.network.LabHttp
 import com.dev.hearth.data.network.LanScanner
@@ -960,8 +961,36 @@ class HearthCoreTest {
             ifaceClient.restartInterface("http://192.168.1.1/ubus", "root", "pw", "wan")
         }
         assertEquals("Interface wan restarted.", restartMsg)
-        val downIdx = ifaceCalls.indexOfFirst { it.contains(""""network.interface.wan","down"""") }
-        val upIdx = ifaceCalls.indexOfFirst { it.contains(""""network.interface.wan","up"""") }
+        assertTrue(ifaceCalls.any { it.contains(""""network.interface.wan","restart"""") })
+        assertFalse(ifaceCalls.any { it.contains(""""network.interface.wan","down"""") })
+
+        val fallbackCalls = mutableListOf<String>()
+        val fallbackClient = OpenWrtUbusClient { uri ->
+            val buf = java.io.ByteArrayOutputStream()
+            object : FakeHttpUrlConnection(uri, mutableMapOf(), 200, "{}") {
+                override fun getOutputStream(): java.io.OutputStream = buf
+                override fun getInputStream(): java.io.InputStream {
+                    val sent = buf.toString(Charsets.UTF_8.name())
+                    fallbackCalls += sent
+                    val reply = when {
+                        sent.contains(""""session","login"""") ->
+                            """{"jsonrpc":"2.0","id":1,"result":[0,{"ubus_rpc_session":"tok"}]}"""
+                        sent.contains(""""network.interface.wan","restart"""") ->
+                            """{"jsonrpc":"2.0","id":1,"result":[2]}"""
+                        else -> """{"jsonrpc":"2.0","id":1,"result":[0,{}]}"""
+                    }
+                    return reply.toByteArray(Charsets.UTF_8).inputStream()
+                }
+            }
+        }
+        assertEquals(
+            "Interface wan restarted.",
+            kotlinx.coroutines.runBlocking {
+                fallbackClient.restartInterface("http://192.168.1.1/ubus", "root", "pw", "wan")
+            },
+        )
+        val downIdx = fallbackCalls.indexOfFirst { it.contains(""""network.interface.wan","down"""") }
+        val upIdx = fallbackCalls.indexOfFirst { it.contains(""""network.interface.wan","up"""") }
         assertTrue(downIdx >= 0 && upIdx > downIdx)
         assertThrowsIo {
             kotlinx.coroutines.runBlocking {
@@ -1304,6 +1333,144 @@ class HearthCoreTest {
             client.fetchBoardAndInfo("http://192.168.1.1/ubus", "root", "pw")
         }
         assertEquals(3, loginCount)
+    }
+
+    @Test
+    fun auditFixesCoverUbusContextLoginSerializationPortainerCancelAndSshPrompt() {
+        // 1. Persistent Access denied must include obj.method and rpcd hint.
+        val deniedClient = OpenWrtUbusClient { uri ->
+            val buf = java.io.ByteArrayOutputStream()
+            object : FakeHttpUrlConnection(uri, mutableMapOf(), 200, "{}") {
+                override fun getOutputStream(): java.io.OutputStream = buf
+                override fun getInputStream(): java.io.InputStream {
+                    val sent = buf.toString(Charsets.UTF_8.name())
+                    val reply = if (sent.contains(""""session","login"""")) {
+                        """{"jsonrpc":"2.0","id":1,"result":[0,{"ubus_rpc_session":"tok"}]}"""
+                    } else {
+                        """{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Access denied"}}"""
+                    }
+                    return reply.toByteArray(Charsets.UTF_8).inputStream()
+                }
+            }
+        }
+        val deniedErr = runCatching {
+            kotlinx.coroutines.runBlocking {
+                deniedClient.restartInterface("http://192.168.1.1/ubus", "root", "pw", "wan")
+            }
+        }.exceptionOrNull()
+        assertNotNull(deniedErr)
+        assertTrue(deniedErr!!.message.orEmpty().contains("network.interface.wan.restart"))
+        assertTrue(deniedErr.message.orEmpty().contains("rpcd ACL"))
+
+        // 2. Keyboard-interactive prompt must reject echoed or multi-prompt challenges.
+        assertTrue(ArmbianSshClient.isSafeSinglePasswordPrompt(arrayOf("Password: "), booleanArrayOf(false)))
+        assertFalse(ArmbianSshClient.isSafeSinglePasswordPrompt(arrayOf("OTP: "), booleanArrayOf(true)))
+        assertFalse(ArmbianSshClient.isSafeSinglePasswordPrompt(arrayOf("User:", "Pass:"), booleanArrayOf(true, false)))
+        assertFalse(ArmbianSshClient.isSafeSinglePasswordPrompt(null, null))
+
+        // 3. Portainer recreate rollback runs even when cancelled after stopping/renaming old container.
+        val actions = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val pClient = PortainerClient { uri ->
+            val path = uri.rawPath
+            val respBody = when {
+                path.endsWith("/containers/old1/json") ->
+                    """{"Name":"/app","State":{"Running":true},"Config":{"Image":"alpine:latest"},"HostConfig":{"NetworkMode":"bridge"}}"""
+                path.endsWith("/images/create") -> """{"status":"ok"}"""
+                path.endsWith("/containers/create") -> """{"Id":"new1"}"""
+                else -> "{}"
+            }
+            object : FakeHttpUrlConnection(uri, mutableMapOf(), 200, respBody) {
+                override fun getResponseCode(): Int {
+                    actions += "$requestMethod $path"
+                    if (path.endsWith("/containers/new1/start")) {
+                        throw kotlinx.coroutines.CancellationException("caller cancelled")
+                    }
+                    return 200
+                }
+            }
+        }
+        val item = com.dev.hearth.data.model.DockerContainerItem("old1", "app", "alpine:latest", "running", "Up", "", CriticalityKind.NONE)
+        var cancelled = false
+        try {
+            kotlinx.coroutines.runBlocking {
+                pClient.recreateWithPull("http://192.168.1.10:9000", "key", 1, item) {}
+            }
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertTrue(actions.any { it.contains("DELETE") && it.contains("/containers/new1") })
+        assertTrue(actions.any { it.contains("/containers/old1/rename") })
+        assertTrue(actions.any { it.contains("/containers/old1/start") })
+
+        // 4. Parallel OpenWrt calls share one login session.
+        val loginCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val sharedClient = OpenWrtUbusClient { uri ->
+            val buf = java.io.ByteArrayOutputStream()
+            object : FakeHttpUrlConnection(uri, mutableMapOf(), 200, "{}") {
+                override fun getOutputStream(): java.io.OutputStream = buf
+                override fun getInputStream(): java.io.InputStream {
+                    val sent = buf.toString(Charsets.UTF_8.name())
+                    val reply = if (sent.contains(""""session","login"""")) {
+                        Thread.sleep(30L)
+                        val n = loginCalls.incrementAndGet()
+                        """{"jsonrpc":"2.0","id":1,"result":[0,{"ubus_rpc_session":"shared$n"}]}"""
+                    } else {
+                        """{"jsonrpc":"2.0","id":1,"result":[0,{"hostname":"OpenWrt"}]}"""
+                    }
+                    return reply.toByteArray(Charsets.UTF_8).inputStream()
+                }
+            }
+        }
+        kotlinx.coroutines.runBlocking {
+            val j1 = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                sharedClient.fetchBoardAndInfo("http://192.168.1.1/ubus", "root", "pw")
+            }
+            val j2 = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                sharedClient.fetchInterfaces("http://192.168.1.1/ubus", "root", "pw")
+            }
+            j1.await()
+            j2.await()
+        }
+        assertEquals(1, loginCalls.get())
+
+        // 5. Parallel Pi-hole 401 retries reuse one fresh session token.
+        val phLogins = java.util.concurrent.atomic.AtomicInteger(0)
+        val phAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val first401Latch = java.util.concurrent.CountDownLatch(2)
+        val phClient = PiholeV6Client { uri ->
+            val path = uri.rawPath
+            when {
+                path.endsWith("/api/auth") -> {
+                    Thread.sleep(30L)
+                    val n = phLogins.incrementAndGet()
+                    FakeHttpUrlConnection(uri, mutableMapOf(), 200, """{"session":{"valid":true,"sid":"sid$n","csrf":"c$n"}}""")
+                }
+                path.endsWith("/api/dns/blocking") ->
+                    FakeHttpUrlConnection(uri, mutableMapOf(), 200, """{"blocking":"enabled"}""")
+                else -> {
+                    val n = phAttempts.incrementAndGet()
+                    if (n <= 2) {
+                        first401Latch.countDown()
+                        first401Latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                        FakeHttpUrlConnection(uri, mutableMapOf(), 401, "{}")
+                    } else {
+                        FakeHttpUrlConnection(uri, mutableMapOf(), 200, """{"queries":{"total":10,"blocked":2,"percent_blocked":20.0},"clients":{"active":1},"gravity":{"domains_being_blocked":100}}""")
+                    }
+                }
+            }
+        }
+        kotlinx.coroutines.runBlocking {
+            val p1 = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                phClient.fetchSummary("http://192.168.1.2", "pw")
+            }
+            val p2 = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                phClient.fetchSummary("http://192.168.1.2", "pw")
+            }
+            p1.await()
+            p2.await()
+        }
+        assertEquals(2, phLogins.get())
     }
 
     @Test
