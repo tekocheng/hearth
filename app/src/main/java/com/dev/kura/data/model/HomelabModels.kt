@@ -41,6 +41,28 @@ data class SshKnownHost(
     val sha256: String,
 )
 
+data class TerminalStyle(
+    // -1 = default, 0..255 = xterm 256-color index, or RGB_FLAG | 0xRRGGBB for 24-bit truecolor.
+    val fg: Int = DEFAULT_COLOR,
+    val bg: Int = DEFAULT_COLOR,
+    val bold: Boolean = false,
+    val dim: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val inverse: Boolean = false,
+) {
+    companion object {
+        const val DEFAULT_COLOR = -1
+        const val RGB_FLAG = 0x01000000
+        val DEFAULT = TerminalStyle()
+    }
+}
+
+data class TerminalStyledRun(
+    val text: String,
+    val style: TerminalStyle,
+)
+
 data class SshTerminalState(
     val targetLabel: String = "",
     val initialCommand: String? = null,
@@ -48,6 +70,7 @@ data class SshTerminalState(
     val connected: Boolean = false,
     val awaitingTrust: Boolean = false,
     val output: String = "",
+    val styledOutput: List<TerminalStyledRun> = emptyList(),
     val error: String? = null,
 )
 

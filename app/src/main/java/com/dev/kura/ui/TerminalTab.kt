@@ -11,6 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,15 +62,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -75,9 +87,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dev.kura.data.model.SshProfile
+import com.dev.kura.data.model.TerminalStyle
+import com.dev.kura.data.model.TerminalStyledRun
 import com.dev.kura.data.network.ArmbianSshClient
 import com.dev.kura.data.network.SshSessionHub
+import com.dev.kura.data.storage.HomelabStore
 import com.dev.kura.ui.theme.LocalLabSemanticColors
+import com.dev.kura.ui.theme.resolveTerminalAnsiColor
 
 internal data class QuickCommand(val title: String, val note: String, val command: String)
 
@@ -150,6 +166,50 @@ internal val OPENWRT_COMMANDS = listOf(
 internal fun quickCommandsFor(profile: SshProfile): List<QuickCommand> =
     if (profile == SshProfile.OPENWRT) OPENWRT_COMMANDS else ARMBIAN_COMMANDS
 
+private fun buildTerminalAnnotatedString(
+    runs: List<TerminalStyledRun>,
+    defaultFg: Color,
+    defaultBg: Color,
+    isDark: Boolean,
+): AnnotatedString = buildAnnotatedString {
+    for (run in runs) {
+        val s = run.style
+        if (s == TerminalStyle.DEFAULT) {
+            append(run.text)
+            continue
+        }
+        val fgCode = if (s.bold && s.fg in 0..7) s.fg + 8 else s.fg
+        val rawFg = if (fgCode != TerminalStyle.DEFAULT_COLOR) resolveTerminalAnsiColor(fgCode, isDark) else Color.Unspecified
+        val rawBg = if (s.bg != TerminalStyle.DEFAULT_COLOR) resolveTerminalAnsiColor(s.bg, isDark) else Color.Unspecified
+        val fg = if (s.inverse) {
+            if (rawBg != Color.Unspecified) rawBg else defaultBg
+        } else {
+            rawFg
+        }
+        val bg = if (s.inverse) {
+            if (rawFg != Color.Unspecified) rawFg else defaultFg
+        } else {
+            rawBg
+        }
+        val finalFg = if (s.dim) {
+            (if (fg != Color.Unspecified) fg else defaultFg).copy(alpha = 0.68f)
+        } else {
+            fg
+        }
+        withStyle(
+            SpanStyle(
+                color = finalFg,
+                background = bg,
+                fontWeight = if (s.bold) FontWeight.Bold else null,
+                fontStyle = if (s.italic) FontStyle.Italic else null,
+                textDecoration = if (s.underline) TextDecoration.Underline else null,
+            ),
+        ) {
+            append(run.text)
+        }
+    }
+}
+
 private fun isBatteryRestricted(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     return pm != null && !pm.isIgnoringBatteryOptimizations(context.packageName)
@@ -171,6 +231,8 @@ fun TerminalTab(
     var input by remember { mutableStateOf("") }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showQuickSheet by remember { mutableStateOf(false) }
+    var fontSizeSp by remember(state.terminalFontSizeSp) { mutableStateOf(state.terminalFontSizeSp) }
+    var pinching by remember { mutableStateOf(false) }
     val vScroll = rememberScrollState()
 
     val notifLauncher = rememberLauncherForActivityResult(
@@ -431,24 +493,90 @@ fun TerminalTab(
                     )
                 }
                 else -> {
-                    // Soft-wrap inside verticalScroll so long apt/dpkg lines remain fully visible on narrow screens.
-                    SelectionContainer {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(vScroll)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                text = ssh.output.ifEmpty { "Session open. Waiting for output..." },
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.sp,
-                                ),
-                                color = cs.onBackground,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                    // Soft-wrap inside verticalScroll; two-finger pinch adjusts font size without blocking scroll or copy.
+                    val isDarkTerminal = (0.299f * cs.background.red + 0.587f * cs.background.green + 0.114f * cs.background.blue) < 0.5f
+                    val renderedOutput = remember(ssh.styledOutput, ssh.output, cs.onBackground, cs.background, isDarkTerminal) {
+                        if (ssh.styledOutput.isNotEmpty()) {
+                            buildTerminalAnnotatedString(ssh.styledOutput, cs.onBackground, cs.background, isDarkTerminal)
+                        } else {
+                            AnnotatedString(ssh.output.ifEmpty { "Session open. Waiting for output..." })
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    var wasPinching = false
+                                    do {
+                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                        val pressedCount = event.changes.count { it.pressed }
+                                        if (pressedCount >= 2 || wasPinching) {
+                                            if (pressedCount >= 2) {
+                                                val zoom = event.calculateZoom()
+                                                if (zoom.isFinite() && zoom != 1f) {
+                                                    wasPinching = true
+                                                    pinching = true
+                                                    fontSizeSp = (fontSizeSp * zoom).coerceIn(
+                                                        HomelabStore.MIN_TERMINAL_FONT_SP,
+                                                        HomelabStore.MAX_TERMINAL_FONT_SP,
+                                                    )
+                                                }
+                                            }
+                                            if (wasPinching) {
+                                                event.changes.forEach { if (it.pressed) it.consume() }
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                    if (wasPinching) {
+                                        pinching = false
+                                        val snapped = kotlin.math.round(
+                                            fontSizeSp.coerceIn(
+                                                HomelabStore.MIN_TERMINAL_FONT_SP,
+                                                HomelabStore.MAX_TERMINAL_FONT_SP,
+                                            ) * 2f,
+                                        ) / 2f
+                                        fontSizeSp = snapped
+                                        vm.setTerminalFontSizeSp(snapped)
+                                    }
+                                }
+                            },
+                    ) {
+                        SelectionContainer {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(vScroll)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = renderedOutput,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp * 1.4f).sp,
+                                    ),
+                                    color = cs.onBackground,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        if (pinching) {
+                            Surface(
+                                color = cs.surfaceContainerHigh,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(10.dp),
+                            ) {
+                                Text(
+                                    text = String.format(java.util.Locale.US, "%.1f sp", fontSizeSp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = cs.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                     }
                 }

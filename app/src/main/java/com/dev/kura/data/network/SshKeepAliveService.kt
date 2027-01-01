@@ -88,16 +88,17 @@ object SshSessionHub {
                     connected = true,
                     awaitingTrust = false,
                     output = "",
+                    styledOutput = emptyList(),
                     error = null,
                 )
                 appContext?.let { SshKeepAliveService.start(it, target.display) }
                 live.startReading(
                     onChunk = { chunk ->
-                        val text = synchronized(buffer) {
+                        val (text, runs) = synchronized(buffer) {
                             buffer.append(chunk)
-                            buffer.snapshot()
+                            buffer.snapshot() to buffer.snapshotStyled()
                         }
-                        _state.update { it.copy(output = text) }
+                        _state.update { it.copy(output = text, styledOutput = runs) }
                     },
                     onClosed = { err ->
                         if (activeSession === live) {
@@ -156,11 +157,11 @@ object SshSessionHub {
     }
 
     fun clearOutput() {
-        val text = synchronized(buffer) {
+        val (text, runs) = synchronized(buffer) {
             buffer.clear()
-            buffer.snapshot()
+            buffer.snapshot() to buffer.snapshotStyled()
         }
-        _state.update { it.copy(output = text) }
+        _state.update { it.copy(output = text, styledOutput = runs) }
     }
 
     fun markTrustDismissed(message: String) {

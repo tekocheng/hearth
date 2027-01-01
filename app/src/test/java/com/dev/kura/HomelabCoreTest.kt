@@ -599,6 +599,30 @@ class HomelabCoreTest {
         assertEquals("Get:1 armbian\n83% ok\nabc\ndone", term.snapshot())
         assertEquals("83% ok", term.snapshot().lines()[1])
 
+        // Verify ANSI SGR colors/styles survive into styledOutput while private CSI sequences do not leak styles.
+        val ansi = com.dev.kura.data.network.TerminalTextBuffer(maxLines = 10)
+        ansi.append("\u001b[1;32mArmbian\u001b[0m \u001b[38;5;208mwarn\u001b[0m \u001b[38;2;10;20;30mrgb\u001b[0m\r\n")
+        ansi.append("\u001b[>4;2mplain\r\u001b[31merr\u001b[0m")
+        assertEquals("Armbian warn rgb\nerrin", ansi.snapshot())
+        val runs = ansi.snapshotStyled()
+        assertEquals("Armbian", runs[0].text)
+        assertEquals(2, runs[0].style.fg)
+        assertTrue(runs[0].style.bold)
+        assertEquals("warn", runs.first { it.text == "warn" }.text)
+        assertEquals(208, runs.first { it.text == "warn" }.style.fg)
+        val rgbRun = runs.first { it.text == "rgb" }
+        assertEquals(
+            com.dev.kura.data.model.TerminalStyle.RGB_FLAG or (10 shl 16) or (20 shl 8) or 30,
+            rgbRun.style.fg,
+        )
+        assertEquals(
+            com.dev.kura.data.model.TerminalStyle.DEFAULT,
+            runs.first { it.text == "in" }.style,
+        )
+        assertEquals(1, runs.first { it.text == "err" }.style.fg)
+        ansi.clear()
+        assertTrue(ansi.snapshotStyled().isEmpty())
+
         // Cursor-jump status redraw must keep prior lines instead of overwriting history.
         val apt = com.dev.kura.data.network.TerminalTextBuffer(maxLines = 10)
         apt.append("Get:1 trixie\r\nGet:2 bookworm\r\n\u001b7\u001b[32;1f83% [7 linux-image]\u001b8")

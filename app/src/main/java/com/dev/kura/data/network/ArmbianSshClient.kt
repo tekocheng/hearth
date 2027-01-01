@@ -5,6 +5,8 @@ import com.dev.kura.data.model.HomelabSecrets
 import com.dev.kura.data.model.SshAuthMode
 import com.dev.kura.data.model.SshKnownHost
 import com.dev.kura.data.model.SshProfile
+import com.dev.kura.data.model.TerminalStyle
+import com.dev.kura.data.model.TerminalStyledRun
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.HostKey
@@ -499,8 +501,17 @@ class ArmbianSshClient {
  * Cursor-aware ANSI buffer: `\r` returns to column 0 without erasing completed PTY `\r\n` lines.
  */
 class TerminalTextBuffer(private val maxLines: Int = 800) {
-    private val lines = ArrayDeque<StringBuilder>().apply { addLast(StringBuilder()) }
+    private class StyledLine {
+        val chars = StringBuilder()
+        val styleIds = StringBuilder()
+    }
+
+    private val lines = ArrayDeque<StyledLine>().apply { addLast(StyledLine()) }
     private val escPending = StringBuilder()
+    private val stylePalette = ArrayList<TerminalStyle>().apply { add(TerminalStyle.DEFAULT) }
+    private val styleIndex = HashMap<TerminalStyle, Int>().apply { put(TerminalStyle.DEFAULT, 0) }
+    private var currentStyle = TerminalStyle.DEFAULT
+    private var currentStyleId = 0
     private var inEsc = false
     private var col = 0
 
@@ -522,7 +533,7 @@ class TerminalTextBuffer(private val maxLines: Int = 800) {
                 }
                 '\u0007' -> Unit
                 '\n' -> {
-                    lines.addLast(StringBuilder())
+                    lines.addLast(StyledLine())
                     while (lines.size > maxLines) lines.removeFirst()
                     col = 0
                 }
@@ -548,11 +559,17 @@ class TerminalTextBuffer(private val maxLines: Int = 800) {
     private fun writeChar(ch: Char) {
         val cur = lines.last()
         if (col >= MAX_LINE_LEN) return
-        if (col < cur.length) {
-            cur.setCharAt(col, ch)
+        val sid = currentStyleId.toChar()
+        if (col < cur.chars.length) {
+            cur.chars.setCharAt(col, ch)
+            cur.styleIds.setCharAt(col, sid)
         } else {
-            while (cur.length < col) cur.append(' ')
-            cur.append(ch)
+            while (cur.chars.length < col) {
+                cur.chars.append(' ')
+                cur.styleIds.append(0.toChar())
+            }
+            cur.chars.append(ch)
+            cur.styleIds.append(sid)
         }
         col += 1
     }
@@ -560,18 +577,28 @@ class TerminalTextBuffer(private val maxLines: Int = 800) {
     private fun handleEscape(seq: StringBuilder) {
         if (seq.isEmpty() || seq[0] != '[') return
         val cmd = seq[seq.length - 1]
-        val rawParams = seq.substring(1, seq.length - 1).trimStart('?', '>')
+        val body = seq.substring(1, seq.length - 1)
+        val isPrivate = body.startsWith('?') || body.startsWith('>')
+        val rawParams = body.trimStart('?', '>')
         val firstParam = rawParams.substringBefore(';').toIntOrNull()
         val cur = lines.last()
         when (cmd) {
+            'm' -> if (!isPrivate) applySgr(rawParams)
             'K' -> when (firstParam ?: 0) {
-                0 -> if (col < cur.length) cur.setLength(col)
+                0 -> if (col < cur.chars.length) {
+                    cur.chars.setLength(col)
+                    cur.styleIds.setLength(col)
+                }
                 1 -> {
-                    val end = (col + 1).coerceAtMost(cur.length)
-                    for (i in 0 until end) cur.setCharAt(i, ' ')
+                    val end = (col + 1).coerceAtMost(cur.chars.length)
+                    for (i in 0 until end) {
+                        cur.chars.setCharAt(i, ' ')
+                        cur.styleIds.setCharAt(i, 0.toChar())
+                    }
                 }
                 2 -> {
-                    cur.setLength(0)
+                    cur.chars.setLength(0)
+                    cur.styleIds.setLength(0)
                     col = 0
                 }
             }
@@ -581,8 +608,8 @@ class TerminalTextBuffer(private val maxLines: Int = 800) {
             // Keep scrollback intact on full-screen clear/cursor jumps while separating status redraws onto a line.
             'H', 'f' -> {
                 val targetCol = rawParams.substringAfter(';', "").toIntOrNull() ?: 1
-                if (cur.isNotEmpty() && firstParam != null && firstParam > 1) {
-                    lines.addLast(StringBuilder())
+                if (cur.chars.isNotEmpty() && firstParam != null && firstParam > 1) {
+                    lines.addLast(StyledLine())
                     while (lines.size > maxLines) lines.removeFirst()
                 }
                 col = (targetCol - 1).coerceIn(0, MAX_LINE_LEN)
@@ -590,15 +617,110 @@ class TerminalTextBuffer(private val maxLines: Int = 800) {
         }
     }
 
+    private fun applySgr(rawParams: String) {
+        val params = if (rawParams.isEmpty()) {
+            listOf(0)
+        } else {
+            rawParams.split(';').map { it.substringBefore(':').toIntOrNull() ?: 0 }
+        }
+        var next = currentStyle
+        var i = 0
+        while (i < params.size) {
+            when (val code = params[i]) {
+                0 -> next = TerminalStyle.DEFAULT
+                1 -> next = next.copy(bold = true)
+                2 -> next = next.copy(dim = true)
+                3 -> next = next.copy(italic = true)
+                4 -> next = next.copy(underline = true)
+                7 -> next = next.copy(inverse = true)
+                22 -> next = next.copy(bold = false, dim = false)
+                23 -> next = next.copy(italic = false)
+                24 -> next = next.copy(underline = false)
+                27 -> next = next.copy(inverse = false)
+                in 30..37 -> next = next.copy(fg = code - 30)
+                39 -> next = next.copy(fg = TerminalStyle.DEFAULT_COLOR)
+                in 40..47 -> next = next.copy(bg = code - 40)
+                49 -> next = next.copy(bg = TerminalStyle.DEFAULT_COLOR)
+                in 90..97 -> next = next.copy(fg = code - 90 + 8)
+                in 100..107 -> next = next.copy(bg = code - 100 + 8)
+                38, 48 -> {
+                    val isFg = code == 38
+                    val mode = params.getOrNull(i + 1)
+                    if (mode == 5 && i + 2 < params.size) {
+                        val color = params[i + 2].coerceIn(0, 255)
+                        next = if (isFg) next.copy(fg = color) else next.copy(bg = color)
+                        i += 2
+                    } else if (mode == 2 && i + 4 < params.size) {
+                        val r = params[i + 2].coerceIn(0, 255)
+                        val g = params[i + 3].coerceIn(0, 255)
+                        val b = params[i + 4].coerceIn(0, 255)
+                        val packed = TerminalStyle.RGB_FLAG or (r shl 16) or (g shl 8) or b
+                        next = if (isFg) next.copy(fg = packed) else next.copy(bg = packed)
+                        i += 4
+                    }
+                }
+            }
+            i += 1
+        }
+        currentStyle = next
+        currentStyleId = internStyle(next)
+    }
+
+    private fun internStyle(style: TerminalStyle): Int {
+        styleIndex[style]?.let { return it }
+        if (stylePalette.size >= MAX_STYLES) return 0
+        val id = stylePalette.size
+        stylePalette.add(style)
+        styleIndex[style] = id
+        return id
+    }
+
     fun clear() {
         inEsc = false
         escPending.setLength(0)
         lines.clear()
-        lines.addLast(StringBuilder())
+        lines.addLast(StyledLine())
+        stylePalette.clear()
+        styleIndex.clear()
+        stylePalette.add(TerminalStyle.DEFAULT)
+        styleIndex[TerminalStyle.DEFAULT] = 0
+        currentStyle = TerminalStyle.DEFAULT
+        currentStyleId = 0
         col = 0
     }
 
-    fun snapshot(): String = lines.joinToString("\n") { it.toString() }
+    fun snapshot(): String = lines.joinToString("\n") { it.chars.toString() }
+
+    fun snapshotStyled(): List<TerminalStyledRun> {
+        val runs = ArrayList<TerminalStyledRun>()
+        val chunk = StringBuilder()
+        var activeId = -1
+        fun flush() {
+            if (chunk.isNotEmpty() && activeId in stylePalette.indices) {
+                runs.add(TerminalStyledRun(chunk.toString(), stylePalette[activeId]))
+                chunk.setLength(0)
+            }
+        }
+        lines.forEachIndexed { lineIdx, line ->
+            for (idx in 0 until line.chars.length) {
+                val sid = line.styleIds[idx].code
+                if (sid != activeId) {
+                    flush()
+                    activeId = sid
+                }
+                chunk.append(line.chars[idx])
+            }
+            if (lineIdx < lines.lastIndex) {
+                if (activeId != 0) {
+                    flush()
+                    activeId = 0
+                }
+                chunk.append('\n')
+            }
+        }
+        flush()
+        return runs
+    }
 
     private fun isEscapeComplete(seq: StringBuilder): Boolean {
         if (seq.isEmpty()) return false
@@ -614,5 +736,6 @@ class TerminalTextBuffer(private val maxLines: Int = 800) {
 
     companion object {
         private const val MAX_LINE_LEN = 4096
+        private const val MAX_STYLES = 4096
     }
 }

@@ -182,6 +182,19 @@ class HomelabStore(context: Context) {
         prefs.edit { putBoolean(KEY_DYNAMIC_COLOR, enabled) }
     }
 
+    fun getTerminalFontSizeSp(): Float =
+        prefs.getFloat(KEY_TERMINAL_FONT_SP, DEFAULT_TERMINAL_FONT_SP)
+            .takeIf { it.isFinite() }
+            ?.coerceIn(MIN_TERMINAL_FONT_SP, MAX_TERMINAL_FONT_SP)
+            ?: DEFAULT_TERMINAL_FONT_SP
+
+    fun setTerminalFontSizeSp(sp: Float) {
+        val safe = sp.takeIf { it.isFinite() }
+            ?.coerceIn(MIN_TERMINAL_FONT_SP, MAX_TERMINAL_FONT_SP)
+            ?: DEFAULT_TERMINAL_FONT_SP
+        prefs.edit { putFloat(KEY_TERMINAL_FONT_SP, safe) }
+    }
+
     fun getNotificationSettings(): NotificationSettings = synchronized(prefsLock) {
         val rawInterval = prefs.getInt(KEY_NOTIF_INTERVAL_MIN, 60)
         val interval = if (rawInterval in ALLOWED_NOTIF_INTERVALS) rawInterval else 60
@@ -409,6 +422,10 @@ class HomelabStore(context: Context) {
         private const val KEY_OPENWRT_USER = "openwrt_user"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_TERMINAL_FONT_SP = "terminal_font_size_sp"
+        const val DEFAULT_TERMINAL_FONT_SP = 11.5f
+        const val MIN_TERMINAL_FONT_SP = 8f
+        const val MAX_TERMINAL_FONT_SP = 18f
         private const val KEY_NOTIF_DOCKER = "notif_docker_updates"
         private const val KEY_NOTIF_DHCP = "notif_dhcp_new"
         private const val KEY_NOTIF_NODES = "notif_node_down"

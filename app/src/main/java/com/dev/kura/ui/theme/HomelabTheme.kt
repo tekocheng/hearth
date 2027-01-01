@@ -16,6 +16,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.dev.kura.data.model.TerminalStyle
 
 // Graphite + Mineral Teal palette paired with soft tonal surface steps inspired by KernelSU/Miuix.
 private val HomelabLightColors = lightColorScheme(
@@ -121,3 +122,40 @@ fun HomelabTheme(
         )
     }
 }
+
+private val TerminalAnsiDarkPalette = listOf(
+    Color(0xFF4E555E), Color(0xFFF28B82), Color(0xFF81C995), Color(0xFFFDD663),
+    Color(0xFF8AB4F8), Color(0xFFD7AEFB), Color(0xFF78D9EC), Color(0xFFE3E6EB),
+    Color(0xFF7B838E), Color(0xFFFFA39A), Color(0xFF9EE4B0), Color(0xFFFFE58F),
+    Color(0xFFA8C7FA), Color(0xFFE5C8FF), Color(0xFF9BE7F5), Color(0xFFFFFFFF),
+)
+
+private val TerminalAnsiLightPalette = listOf(
+    Color(0xFF24292F), Color(0xFFCF222E), Color(0xFF1A7F37), Color(0xFF9A6700),
+    Color(0xFF0969DA), Color(0xFF8250DF), Color(0xFF1B7C83), Color(0xFF57606A),
+    Color(0xFF57606A), Color(0xFFA40E26), Color(0xFF116329), Color(0xFF7D4E00),
+    Color(0xFF0550AE), Color(0xFF6639BA), Color(0xFF0A666E), Color(0xFF151A1F),
+)
+
+fun resolveTerminalAnsiColor(code: Int, isDark: Boolean): Color {
+    if (code and TerminalStyle.RGB_FLAG != 0) {
+        return Color((code and 0xFFFFFF) or 0xFF000000.toInt())
+    }
+    if (code in 0..15) {
+        return if (isDark) TerminalAnsiDarkPalette[code] else TerminalAnsiLightPalette[code]
+    }
+    if (code in 16..231) {
+        val v = code - 16
+        val r = xtermCubeChannel(v / 36)
+        val g = xtermCubeChannel((v / 6) % 6)
+        val b = xtermCubeChannel(v % 6)
+        return Color(red = r, green = g, blue = b)
+    }
+    if (code in 232..255) {
+        val level = 8 + (code - 232) * 10
+        return Color(red = level, green = level, blue = level)
+    }
+    return Color.Unspecified
+}
+
+private fun xtermCubeChannel(index: Int): Int = if (index == 0) 0 else 55 + index * 40

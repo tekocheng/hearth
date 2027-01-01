@@ -78,9 +78,10 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             secrets = store.getSecrets(),
             sshKnownHosts = store.getKnownHosts(),
             sshHistory = store.getSshHistory(),
-            sshTerminal = SshSessionHub.state.value.copy(output = ""),
+            sshTerminal = SshSessionHub.state.value.copy(output = "", styledOutput = emptyList()),
             themePreference = store.getThemePreference(),
             dynamicColor = store.isDynamicColorEnabled(),
+            terminalFontSizeSp = store.getTerminalFontSizeSp(),
             notificationSettings = store.getNotificationSettings(),
             ownerVerified = initialOwnerVerified,
             appLockSettings = initialLockSettings,
@@ -103,7 +104,7 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // Strip high-frequency PTY output so streaming bytes only recompose TerminalTab.
             SshSessionHub.state.collect { ssh ->
-                val slim = ssh.copy(output = "")
+                val slim = ssh.copy(output = "", styledOutput = emptyList())
                 _uiState.update { cur ->
                     if (cur.sshTerminal == slim) cur else cur.copy(sshTerminal = slim)
                 }
@@ -163,6 +164,15 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
     fun setDynamicColor(enabled: Boolean) {
         store.setDynamicColorEnabled(enabled)
         _uiState.update { it.copy(dynamicColor = enabled) }
+    }
+
+    fun setTerminalFontSizeSp(sp: Float) {
+        val clamped = sp.takeIf { it.isFinite() }
+            ?.coerceIn(HomelabStore.MIN_TERMINAL_FONT_SP, HomelabStore.MAX_TERMINAL_FONT_SP)
+            ?: HomelabStore.DEFAULT_TERMINAL_FONT_SP
+        val snapped = kotlin.math.round(clamped * 2f) / 2f
+        store.setTerminalFontSizeSp(snapped)
+        _uiState.update { it.copy(terminalFontSizeSp = snapped) }
     }
 
     fun updateNotificationSettings(settings: NotificationSettings) {

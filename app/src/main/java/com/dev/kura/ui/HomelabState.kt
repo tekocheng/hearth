@@ -164,6 +164,7 @@ data class HomelabUiState(
     val secrets: HomelabSecrets = HomelabSecrets(),
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val dynamicColor: Boolean = false,
+    val terminalFontSizeSp: Float = 11.5f,
     val notificationSettings: NotificationSettings = NotificationSettings(),
     val ownerVerified: Boolean = false,
     val ownerVerifyBusy: Boolean = false,
