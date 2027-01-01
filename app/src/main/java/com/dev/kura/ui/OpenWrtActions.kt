@@ -1,7 +1,7 @@
 package com.dev.kura.ui
 
 import com.dev.kura.data.model.OpenWrtBoardInfo
-import com.dev.kura.data.model.OpenWrtDhcpPool
+import com.dev.kura.data.model.OpenWrtDhcpConfig
 import com.dev.kura.data.model.OpenWrtFirewallSnapshot
 import com.dev.kura.data.model.OpenWrtInterfaceInfo
 import com.dev.kura.data.model.OpenWrtSqmQueue
@@ -24,7 +24,7 @@ internal class OpenWrtActions(
     private data class OpenWrtSnapshot(
         val board: OpenWrtBoardInfo,
         val interfaces: List<OpenWrtInterfaceInfo>,
-        val dhcpPools: Result<List<OpenWrtDhcpPool>>,
+        val dhcpConfig: Result<OpenWrtDhcpConfig>,
         val sqm: Result<List<OpenWrtSqmQueue>>,
         val firewall: Result<OpenWrtFirewallSnapshot>,
     )
@@ -38,6 +38,7 @@ internal class OpenWrtActions(
                     openWrtBoard = null,
                     openWrtInterfaces = emptyList(),
                     openWrtDhcpPools = emptyList(),
+                    openWrtStaticLeases = emptyList(),
                     openWrtDhcpPoolsError = null,
                     openWrtSqm = emptyList(),
                     openWrtSqmError = null,
@@ -65,7 +66,7 @@ internal class OpenWrtActions(
                     val iJob = async { openWrt.fetchInterfaces(cfg.openWrtUbusUrl, cfg.openWrtUsername, sec.openWrtPassword) }
                     val dJob = async {
                         LabHttp.runSuspendCatching {
-                            openWrt.fetchDhcpPools(cfg.openWrtUbusUrl, cfg.openWrtUsername, sec.openWrtPassword)
+                            openWrt.fetchDhcpConfig(cfg.openWrtUbusUrl, cfg.openWrtUsername, sec.openWrtPassword)
                         }
                     }
                     val sJob = async {
@@ -84,8 +85,9 @@ internal class OpenWrtActions(
                     it.copy(
                         openWrtBoard = snap.board,
                         openWrtInterfaces = snap.interfaces,
-                        openWrtDhcpPools = snap.dhcpPools.getOrDefault(emptyList()),
-                        openWrtDhcpPoolsError = snap.dhcpPools.exceptionOrNull()?.message,
+                        openWrtDhcpPools = snap.dhcpConfig.getOrNull()?.pools.orEmpty(),
+                        openWrtStaticLeases = snap.dhcpConfig.getOrNull()?.staticLeases.orEmpty(),
+                        openWrtDhcpPoolsError = snap.dhcpConfig.exceptionOrNull()?.message,
                         openWrtSqm = snap.sqm.getOrDefault(emptyList()),
                         openWrtSqmError = snap.sqm.exceptionOrNull()?.message,
                         openWrtFirewall = snap.firewall.getOrNull(),
@@ -107,27 +109,20 @@ internal class OpenWrtActions(
         }
     }
 
-    fun executeSaveDhcpPool(pending: PendingConfirm.SaveDhcpPool) {
+    private fun runAction(
+        busyKey: String,
+        fallbackError: String,
+        block: suspend (HomelabUiState) -> String,
+    ) {
         val state = uiState.value
         scope.launch {
-            uiState.update { it.copy(openWrtBusySection = "dhcp:${pending.pool.sectionName}") }
+            uiState.update { it.copy(openWrtBusySection = busyKey) }
             try {
-                val msg = openWrt.updateDhcpPool(
-                    rawUrl = state.config.openWrtUbusUrl,
-                    username = state.config.openWrtUsername,
-                    password = state.secrets.openWrtPassword,
-                    pool = pending.pool,
-                    enabled = pending.enabled,
-                    start = pending.start,
-                    limit = pending.limit,
-                    leaseTime = pending.leaseTime,
-                    customDnsRaw = pending.customDnsRaw,
-                )
-                postNotice(msg)
+                postNotice(block(state))
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
-                postNotice(err.message ?: "Failed to apply DHCP settings.")
+                postNotice(err.message ?: fallbackError)
             } finally {
                 uiState.update { it.copy(openWrtBusySection = null) }
             }
@@ -135,93 +130,106 @@ internal class OpenWrtActions(
         }
     }
 
-    fun executeSaveSqmQueue(pending: PendingConfirm.SaveSqmQueue) {
-        val state = uiState.value
-        scope.launch {
-            uiState.update { it.copy(openWrtBusySection = pending.queue.sectionName) }
-            try {
-                val msg = openWrt.updateSqmQueue(
-                    rawUrl = state.config.openWrtUbusUrl,
-                    username = state.config.openWrtUsername,
-                    password = state.secrets.openWrtPassword,
-                    sectionName = pending.queue.sectionName,
-                    enabled = pending.enabled,
-                    downloadKbps = pending.downloadKbps,
-                    uploadKbps = pending.uploadKbps,
-                )
-                postNotice(msg)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                postNotice(err.message ?: "Failed to apply SQM settings.")
-            } finally {
-                uiState.update { it.copy(openWrtBusySection = null) }
-            }
-            refreshOverview()
-        }
+    fun executeSaveDhcpPool(pending: PendingConfirm.SaveDhcpPool) = runAction(
+        busyKey = "dhcp:${pending.pool.sectionName}",
+        fallbackError = "Failed to apply DHCP settings.",
+    ) { state ->
+        openWrt.updateDhcpPool(
+            rawUrl = state.config.openWrtUbusUrl,
+            username = state.config.openWrtUsername,
+            password = state.secrets.openWrtPassword,
+            pool = pending.pool,
+            enabled = pending.enabled,
+            start = pending.start,
+            limit = pending.limit,
+            leaseTime = pending.leaseTime,
+            customDnsRaw = pending.customDnsRaw,
+        )
     }
 
-    fun executeToggleFirewallEntry(pending: PendingConfirm.ToggleFirewallEntry) {
-        val state = uiState.value
-        scope.launch {
-            uiState.update { it.copy(openWrtBusySection = pending.sectionName) }
-            try {
-                val msg = openWrt.setFirewallEnabled(
-                    rawUrl = state.config.openWrtUbusUrl,
-                    username = state.config.openWrtUsername,
-                    password = state.secrets.openWrtPassword,
-                    sectionName = pending.sectionName,
-                    label = pending.label,
-                    enabled = pending.enabled,
-                )
-                postNotice(msg)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                postNotice(err.message ?: "Failed to update firewall rule.")
-            } finally {
-                uiState.update { it.copy(openWrtBusySection = null) }
-            }
-            refreshOverview()
-        }
+    fun executeSaveStaticLease(pending: PendingConfirm.SaveStaticLease) = runAction(
+        busyKey = "host:${pending.sectionName ?: "new"}",
+        fallbackError = "Failed to save static DHCP lease.",
+    ) { state ->
+        openWrt.saveStaticLease(
+            rawUrl = state.config.openWrtUbusUrl,
+            username = state.config.openWrtUsername,
+            password = state.secrets.openWrtPassword,
+            sectionName = pending.sectionName,
+            name = pending.name,
+            mac = pending.mac,
+            ip = pending.ip,
+            leaseTime = pending.leaseTime,
+            extraMacs = pending.extraMacs,
+        )
     }
 
-    fun executeInterfaceAction(pending: PendingConfirm.InterfaceAction) {
-        val state = uiState.value
-        scope.launch {
-            uiState.update { it.copy(openWrtBusySection = "iface:${pending.interfaceName}") }
-            try {
-                val msg = when (pending.action) {
-                    InterfacePowerAction.START -> openWrt.setInterfaceUp(
-                        state.config.openWrtUbusUrl,
-                        state.config.openWrtUsername,
-                        state.secrets.openWrtPassword,
-                        pending.interfaceName,
-                        up = true,
-                    )
-                    InterfacePowerAction.STOP -> openWrt.setInterfaceUp(
-                        state.config.openWrtUbusUrl,
-                        state.config.openWrtUsername,
-                        state.secrets.openWrtPassword,
-                        pending.interfaceName,
-                        up = false,
-                    )
-                    InterfacePowerAction.RESTART -> openWrt.restartInterface(
-                        state.config.openWrtUbusUrl,
-                        state.config.openWrtUsername,
-                        state.secrets.openWrtPassword,
-                        pending.interfaceName,
-                    )
-                }
-                postNotice(msg)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                postNotice(err.message ?: "Failed to ${pending.action.label.lowercase()} interface ${pending.interfaceName}.")
-            } finally {
-                uiState.update { it.copy(openWrtBusySection = null) }
-            }
-            refreshOverview()
+    fun executeDeleteStaticLease(pending: PendingConfirm.DeleteStaticLease) = runAction(
+        busyKey = "host:${pending.lease.sectionName}",
+        fallbackError = "Failed to delete static DHCP lease.",
+    ) { state ->
+        openWrt.deleteStaticLease(
+            rawUrl = state.config.openWrtUbusUrl,
+            username = state.config.openWrtUsername,
+            password = state.secrets.openWrtPassword,
+            lease = pending.lease,
+        )
+    }
+
+    fun executeSaveSqmQueue(pending: PendingConfirm.SaveSqmQueue) = runAction(
+        busyKey = pending.queue.sectionName,
+        fallbackError = "Failed to apply SQM settings.",
+    ) { state ->
+        openWrt.updateSqmQueue(
+            rawUrl = state.config.openWrtUbusUrl,
+            username = state.config.openWrtUsername,
+            password = state.secrets.openWrtPassword,
+            sectionName = pending.queue.sectionName,
+            enabled = pending.enabled,
+            downloadKbps = pending.downloadKbps,
+            uploadKbps = pending.uploadKbps,
+        )
+    }
+
+    fun executeToggleFirewallEntry(pending: PendingConfirm.ToggleFirewallEntry) = runAction(
+        busyKey = pending.sectionName,
+        fallbackError = "Failed to update firewall rule.",
+    ) { state ->
+        openWrt.setFirewallEnabled(
+            rawUrl = state.config.openWrtUbusUrl,
+            username = state.config.openWrtUsername,
+            password = state.secrets.openWrtPassword,
+            sectionName = pending.sectionName,
+            label = pending.label,
+            enabled = pending.enabled,
+        )
+    }
+
+    fun executeInterfaceAction(pending: PendingConfirm.InterfaceAction) = runAction(
+        busyKey = "iface:${pending.interfaceName}",
+        fallbackError = "Failed to ${pending.action.label.lowercase()} interface ${pending.interfaceName}.",
+    ) { state ->
+        when (pending.action) {
+            InterfacePowerAction.START -> openWrt.setInterfaceUp(
+                state.config.openWrtUbusUrl,
+                state.config.openWrtUsername,
+                state.secrets.openWrtPassword,
+                pending.interfaceName,
+                up = true,
+            )
+            InterfacePowerAction.STOP -> openWrt.setInterfaceUp(
+                state.config.openWrtUbusUrl,
+                state.config.openWrtUsername,
+                state.secrets.openWrtPassword,
+                pending.interfaceName,
+                up = false,
+            )
+            InterfacePowerAction.RESTART -> openWrt.restartInterface(
+                state.config.openWrtUbusUrl,
+                state.config.openWrtUsername,
+                state.secrets.openWrtPassword,
+                pending.interfaceName,
+            )
         }
     }
 }

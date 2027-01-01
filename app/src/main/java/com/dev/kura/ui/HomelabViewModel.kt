@@ -17,11 +17,13 @@ import com.dev.kura.data.model.NetworkHint
 import com.dev.kura.data.model.NotificationSettings
 import com.dev.kura.data.model.OpenWrtDhcpPool
 import com.dev.kura.data.model.OpenWrtSqmQueue
+import com.dev.kura.data.model.OpenWrtStaticLease
 import com.dev.kura.data.model.SshProfile
 import com.dev.kura.data.model.ThemePreference
 import com.dev.kura.data.network.AdGuardClient
 import com.dev.kura.data.network.ArmbianSshClient
 import com.dev.kura.data.network.ContainerPowerAction
+import com.dev.kura.data.network.GitHubAccessGate
 import com.dev.kura.data.network.GlancesClient
 import com.dev.kura.data.network.HomelabMonitorScheduler
 import com.dev.kura.data.network.HostKeyTrustRequiredException
@@ -68,6 +70,7 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
 
     private val initialConfig = store.getConfig()
     private val initialLockSettings = store.getAppLockSettings()
+    private val initialOwnerVerified = store.isOwnerVerified()
 
     private val _uiState = MutableStateFlow(
         HomelabUiState(
@@ -79,6 +82,7 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             themePreference = store.getThemePreference(),
             dynamicColor = store.isDynamicColorEnabled(),
             notificationSettings = store.getNotificationSettings(),
+            ownerVerified = initialOwnerVerified,
             appLockSettings = initialLockSettings,
             isAppLocked = initialLockSettings.enabled,
             showSetupWizard = !store.hasCompletedWizard() && !initialConfig.hasAnyEndpoint(),
@@ -105,7 +109,36 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        refreshAll()
+        if (initialOwnerVerified) refreshAll()
+    }
+
+    fun verifyOwnerToken(rawToken: String) {
+        if (_uiState.value.ownerVerifyBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(ownerVerifyBusy = true, ownerVerifyError = null) }
+            try {
+                val login = GitHubAccessGate.verifyToken(rawToken)
+                store.setOwnerVerified(true)
+                _uiState.update {
+                    it.copy(
+                        ownerVerified = true,
+                        ownerVerifyBusy = false,
+                        ownerVerifyError = null,
+                        noticeMessage = "Verified as @$login.",
+                    )
+                }
+                refreshAll()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        ownerVerifyBusy = false,
+                        ownerVerifyError = err.message ?: "Verification failed.",
+                    )
+                }
+            }
+        }
     }
 
     fun selectTab(index: Int) {
@@ -196,9 +229,10 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         cancelLanScan()
         store.setCompletedWizard(true)
-        updateNotificationSettings(notifications)
         _uiState.update { it.copy(showSetupWizard = false) }
         saveSettings(config, secrets)
+        // Persist URLs and secrets before scheduling WorkManager so the first tick sees saved endpoints.
+        updateNotificationSettings(notifications)
     }
 
     fun setDockerViewMode(mode: DockerViewMode) {
@@ -222,6 +256,10 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
         if (mode == NetworkViewMode.OPENWRT && _uiState.value.openWrtBoard == null) {
             refreshOpenWrtOverview()
         }
+    }
+
+    fun setOpenWrtSection(section: OpenWrtSection) {
+        _uiState.update { it.copy(openWrtSection = section) }
     }
 
     fun selectSshProfile(profile: SshProfile) {
@@ -597,6 +635,34 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun requestSaveStaticLease(
+        sectionName: String?,
+        name: String,
+        mac: String,
+        ip: String,
+        leaseTime: String,
+        extraMacs: List<String> = emptyList(),
+    ) {
+        if (_uiState.value.openWrtBusySection != null) return
+        _uiState.update {
+            it.copy(
+                pendingConfirm = PendingConfirm.SaveStaticLease(
+                    sectionName = sectionName,
+                    name = name,
+                    mac = mac,
+                    ip = ip,
+                    leaseTime = leaseTime,
+                    extraMacs = extraMacs,
+                ),
+            )
+        }
+    }
+
+    fun requestDeleteStaticLease(lease: OpenWrtStaticLease) {
+        if (_uiState.value.openWrtBusySection != null) return
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.DeleteStaticLease(lease)) }
+    }
+
     fun requestSaveSqmQueue(
         queue: OpenWrtSqmQueue,
         enabled: Boolean,
@@ -816,6 +882,8 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             is PendingConfirm.SaveDhcpPool -> openWrtActions.executeSaveDhcpPool(pending)
+            is PendingConfirm.SaveStaticLease -> openWrtActions.executeSaveStaticLease(pending)
+            is PendingConfirm.DeleteStaticLease -> openWrtActions.executeDeleteStaticLease(pending)
             is PendingConfirm.SaveSqmQueue -> openWrtActions.executeSaveSqmQueue(pending)
             is PendingConfirm.ToggleFirewallEntry -> openWrtActions.executeToggleFirewallEntry(pending)
             is PendingConfirm.InterfaceAction -> openWrtActions.executeInterfaceAction(pending)

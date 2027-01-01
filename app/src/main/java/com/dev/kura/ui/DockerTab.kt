@@ -18,10 +18,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -88,7 +88,7 @@ fun DockerTab(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Enter your Portainer URL and API Key (X-API-Key) in Settings. Do not expose Docker TCP port 2375 without TLS.",
+                        text = "Add your Portainer URL and API key in Settings > Docker (Portainer).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -142,23 +142,27 @@ fun DockerTab(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         state.endpoints.forEach { ep ->
                             val selected = state.activeEndpointId == ep.id
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    0.75.dp,
-                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                ),
+                            Box(
                                 modifier = Modifier
-                                    .heightIn(min = 38.dp)
-                                    .clickable { vm.selectPortainerEndpoint(ep.id) },
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .clickable(role = Role.Tab) { vm.selectPortainerEndpoint(ep.id) },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = ep.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        0.75.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = ep.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -222,23 +226,23 @@ fun DockerTab(
                             animationSpec = tween(160, easing = FastOutSlowInEasing),
                             label = "docker_filter_border",
                         )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = bg,
-                            border = BorderStroke(0.75.dp, borderCol),
+                        Box(
                             modifier = Modifier
-                                .heightIn(min = 36.dp)
+                                .defaultMinSize(minHeight = 44.dp)
                                 .clickable(role = Role.Tab) { vm.setDockerFilter(f) },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                contentAlignment = Alignment.Center,
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = bg,
+                                border = BorderStroke(0.75.dp, borderCol),
                             ) {
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                 )
                             }
                         }
@@ -320,7 +324,16 @@ fun DockerTab(
                             }
                         }
 
-                        if (!state.dockerLoading && state.dockerError == null && state.stacksError == null && filteredStacks.isEmpty()) {
+                        if (state.dockerLoading && state.stacks.isEmpty()) {
+                            item(key = "stacks-loading") {
+                                Text(
+                                    text = "Loading stacks...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                                )
+                            }
+                        } else if (!state.dockerLoading && state.dockerError == null && state.stacksError == null && filteredStacks.isEmpty()) {
                             item(key = "stacks-empty") {
                                 EmptyFilterPanel(
                                     message = if (state.stacks.isEmpty()) "No Compose stacks on this endpoint yet."
@@ -369,7 +382,16 @@ fun DockerTab(
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
                     ) {
-                        if (!state.dockerLoading && state.dockerError == null && filteredContainers.isEmpty()) {
+                        if (state.dockerLoading && state.containers.isEmpty()) {
+                            item(key = "containers-loading") {
+                                Text(
+                                    text = "Loading containers...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                                )
+                            }
+                        } else if (!state.dockerLoading && state.dockerError == null && filteredContainers.isEmpty()) {
                             item(key = "containers-empty") {
                                 EmptyFilterPanel(
                                     message = if (state.containers.isEmpty()) "No containers on this endpoint yet."
@@ -515,7 +537,7 @@ private fun StackRow(
             )
             if (stack.criticality.blocksSelfUpdate) {
                 Text(
-                    text = "Limited stack: update via Status > Cmd (SSH).",
+                    text = "Self-update blocked. Update Portainer via SSH (Status > Cmd).",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 15.dp, bottom = 8.dp, top = 2.dp),
@@ -552,14 +574,14 @@ private fun StackRow(
                     }
                     if (hasUpdate) {
                         OpsPrimaryButton(
-                            text = "Update Stack",
+                            text = "Update stack",
                             icon = Icons.Rounded.SystemUpdateAlt,
                             enabled = !inProgress,
                             onClick = onUpdate,
                         )
                     } else {
                         OpsOutlinedButton(
-                            text = "Update Stack",
+                            text = "Update stack",
                             icon = Icons.Rounded.SystemUpdateAlt,
                             enabled = !inProgress,
                             onClick = onUpdate,
@@ -652,7 +674,11 @@ private fun ContainerRow(
             Text(
                 text = statusMeta,
                 style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp)),
-                color = dotColor,
+                color = if (!isBusy && !container.isRunning && !container.state.equals("paused", ignoreCase = true)) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 15.dp),

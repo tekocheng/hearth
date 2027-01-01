@@ -8,10 +8,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -19,6 +26,8 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -31,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -40,7 +51,17 @@ import androidx.compose.ui.unit.sp
 import com.dev.kura.data.model.OpenWrtDhcpPool
 import com.dev.kura.data.model.OpenWrtSqmQueue
 import com.dev.kura.data.model.SshProfile
+import com.dev.kura.data.network.OpenWrtUbusClient
 import com.dev.kura.ui.theme.LocalLabSemanticColors
+
+internal data class StaticLeaseDraft(
+    val sectionName: String? = null,
+    val name: String = "",
+    val mac: String = "",
+    val ip: String = "",
+    val leaseTime: String = "",
+    val extraMacs: List<String> = emptyList(),
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -51,6 +72,7 @@ fun OpenWrtPanel(
     val sem = LocalLabSemanticColors.current
     var editingQueue by remember { mutableStateOf<OpenWrtSqmQueue?>(null) }
     var editingDhcpPool by remember { mutableStateOf<OpenWrtDhcpPool?>(null) }
+    var editingStaticLease by remember { mutableStateOf<StaticLeaseDraft?>(null) }
     var showAllRules by remember { mutableStateOf(false) }
 
     if (state.config.openWrtUbusUrl.isBlank() || state.secrets.openWrtPassword.isBlank()) {
@@ -65,7 +87,7 @@ fun OpenWrtPanel(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Enter your OpenWrt ubus URL and root password in Settings to inspect interfaces, SQM, and firewall rules.",
+                    text = "Add your OpenWrt ubus URL and password in Settings > OpenWrt & SSH to manage interfaces, DHCP, SQM, and firewall.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -87,8 +109,17 @@ fun OpenWrtPanel(
         }
     }
 
+    OpsSegmentedSwitch(
+        items = OpenWrtSection.entries,
+        selectedItem = state.openWrtSection,
+        labelOf = { it.label },
+        onSelect = vm::setOpenWrtSection,
+        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+    )
+
+    if (state.openWrtSection == OpenWrtSection.SYSTEM) {
     state.openWrtBoard?.let { b ->
-        SectionLabel("OpenWrt Router")
+        SectionLabel("OpenWrt router")
         OpsPanel {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -164,9 +195,9 @@ fun OpenWrtPanel(
         } else null,
     )
     OpsPanel {
-        if (state.openWrtInterfaces.isEmpty() && !state.openWrtLoading) {
+        if (state.openWrtInterfaces.isEmpty()) {
             Text(
-                text = "No interface data yet. Tap refresh to retry.",
+                text = if (state.openWrtLoading) "Loading interfaces..." else "No interface data yet. Tap refresh to retry.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(14.dp),
@@ -253,7 +284,10 @@ fun OpenWrtPanel(
         }
     }
 
-    SectionLabel("DHCP Pools (30s rollback)")
+    }
+
+    if (state.openWrtSection == OpenWrtSection.DHCP) {
+    SectionLabel("DHCP pools")
     OpsPanel {
         when {
             state.openWrtDhcpPoolsError != null -> {
@@ -264,7 +298,15 @@ fun OpenWrtPanel(
                     modifier = Modifier.padding(14.dp),
                 )
             }
-            state.openWrtDhcpPools.isEmpty() && !state.openWrtLoading -> {
+            state.openWrtDhcpPools.isEmpty() && state.openWrtLoading -> {
+                Text(
+                    text = "Loading DHCP pools...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(14.dp),
+                )
+            }
+            state.openWrtDhcpPools.isEmpty() -> {
                 Text(
                     text = "No DHCP pools found in /etc/config/dhcp.",
                     style = MaterialTheme.typography.bodySmall,
@@ -328,7 +370,122 @@ fun OpenWrtPanel(
         }
     }
 
-    SectionLabel("SQM Bandwidth (30s rollback)")
+    SectionLabel(
+        text = "Static DHCP leases",
+        trailing = {
+            OpsQuietButton(
+                text = "Add",
+                icon = Icons.Rounded.Add,
+                color = MaterialTheme.colorScheme.primary,
+                enabled = state.openWrtBusySection == null,
+                onClick = { editingStaticLease = StaticLeaseDraft() },
+            )
+        },
+    )
+    OpsPanel {
+        when {
+            state.openWrtDhcpPoolsError != null -> {
+                Text(
+                    text = state.openWrtDhcpPoolsError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(14.dp),
+                )
+            }
+            state.openWrtStaticLeases.isEmpty() && state.openWrtLoading -> {
+                Text(
+                    text = "Loading static leases...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(14.dp),
+                )
+            }
+            state.openWrtStaticLeases.isEmpty() -> {
+                Text(
+                    text = "No static reservations in /etc/config/dhcp. Tap Add here or Pin on any active lease.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(14.dp),
+                )
+            }
+            else -> {
+                state.openWrtStaticLeases.forEachIndexed { idx, lease ->
+                    val isBusy = state.openWrtBusySection == "host:${lease.sectionName}"
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
+                                Text(
+                                    text = lease.name.ifBlank { lease.ip.ifBlank { lease.mac } },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val extraMacSuffix = if (lease.extraMacs.isNotEmpty()) " (+${lease.extraMacs.size})" else ""
+                                val leaseSuffix = lease.leaseTime.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                Text(
+                                    text = "${lease.ip} · ${lease.mac}$extraMacSuffix$leaseSuffix",
+                                    style = tabularStyle(MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp)),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OpsQuietButton(
+                                text = "Edit",
+                                icon = Icons.Rounded.Edit,
+                                color = MaterialTheme.colorScheme.primary,
+                                enabled = state.openWrtBusySection == null,
+                                onClick = {
+                                    editingStaticLease = StaticLeaseDraft(
+                                        sectionName = lease.sectionName,
+                                        name = lease.name,
+                                        mac = lease.mac,
+                                        ip = lease.ip,
+                                        leaseTime = lease.leaseTime,
+                                        extraMacs = lease.extraMacs,
+                                    )
+                                },
+                            )
+                            IconButton(
+                                onClick = { vm.requestDeleteStaticLease(lease) },
+                                enabled = state.openWrtBusySection == null,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .semantics { contentDescription = "Delete static lease" },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = if (state.openWrtBusySection == null) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        OpsOverlayProgress(
+                            visible = isBusy,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
+                    if (idx < state.openWrtStaticLeases.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    }
+                }
+            }
+        }
+    }
+
+    }
+
+    if (state.openWrtSection == OpenWrtSection.RULES) {
+    SectionLabel("SQM bandwidth")
     OpsPanel {
         when {
             state.openWrtSqmError != null -> {
@@ -339,7 +496,15 @@ fun OpenWrtPanel(
                     modifier = Modifier.padding(14.dp),
                 )
             }
-            state.openWrtSqm.isEmpty() && !state.openWrtLoading -> {
+            state.openWrtSqm.isEmpty() && state.openWrtLoading -> {
+                Text(
+                    text = "Loading SQM queues...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(14.dp),
+                )
+            }
+            state.openWrtSqm.isEmpty() -> {
                 Text(
                     text = "No SQM queues found in /etc/config/sqm.",
                     style = MaterialTheme.typography.bodySmall,
@@ -403,7 +568,7 @@ fun OpenWrtPanel(
 
     val fw = state.openWrtFirewall
     SectionLabel(
-        text = "Firewall (30s rollback)",
+        text = "Firewall",
         trailing = fw?.let {
             {
                 Text(
@@ -452,7 +617,7 @@ fun OpenWrtPanel(
             Box(modifier = Modifier.height(8.dp))
             OpsPanel {
                 Text(
-                    text = "Port Forwards",
+                    text = "Port forwards",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 2.dp),
@@ -503,7 +668,7 @@ fun OpenWrtPanel(
             Box(modifier = Modifier.height(8.dp))
             OpsPanel {
                 Text(
-                    text = "Traffic Rules",
+                    text = "Traffic rules",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 2.dp),
@@ -584,6 +749,7 @@ fun OpenWrtPanel(
             }
         }
     }
+    }
     Box(modifier = Modifier.height(16.dp + LocalBottomBarPadding.current))
 
     editingDhcpPool?.let { pool ->
@@ -593,6 +759,19 @@ fun OpenWrtPanel(
             onSave = { enabled, start, limit, leaseTime, customDns ->
                 editingDhcpPool = null
                 vm.requestSaveDhcpPool(pool, enabled, start, limit, leaseTime, customDns)
+            },
+        )
+    }
+
+    editingStaticLease?.let { draft ->
+        StaticLeaseEditSheet(
+            draft = draft,
+            onDismiss = { editingStaticLease = null },
+            onSave = { name, mac, ip, leaseTime ->
+                val section = draft.sectionName
+                val extras = draft.extraMacs
+                editingStaticLease = null
+                vm.requestSaveStaticLease(section, name, mac, ip, leaseTime, extras)
             },
         )
     }
@@ -643,6 +822,8 @@ private fun DhcpPoolEditSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -659,7 +840,7 @@ private fun DhcpPoolEditSheet(
                 )
             }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -752,6 +933,8 @@ private fun SqmEditSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -768,7 +951,7 @@ private fun SqmEditSheet(
                 )
             }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -801,6 +984,98 @@ private fun SqmEditSheet(
                 onClick = {
                     if (dlVal != null && ulVal != null) onSave(enabled, dlVal, ulVal)
                 },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun StaticLeaseEditSheet(
+    draft: StaticLeaseDraft,
+    onDismiss: () -> Unit,
+    onSave: (name: String, mac: String, ip: String, leaseTime: String) -> Unit,
+) {
+    var nameText by remember(draft) { mutableStateOf(draft.name) }
+    var macText by remember(draft) { mutableStateOf(draft.mac) }
+    var ipText by remember(draft) { mutableStateOf(draft.ip) }
+    var leaseText by remember(draft) { mutableStateOf(draft.leaseTime) }
+    val cleanName = nameText.trim()
+    val cleanLease = leaseText.trim().lowercase(java.util.Locale.ROOT)
+    val nameOk = cleanName.isEmpty() || Regex("""^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$""").matches(cleanName)
+    val macOk = remember(macText) { runCatching { OpenWrtUbusClient.normalizeAndValidateMac(macText) }.isSuccess }
+    val ipOk = remember(ipText) { OpenWrtUbusClient.isValidIpv4(ipText) }
+    val leaseOk = cleanLease.isEmpty() || Regex("""^(infinite|[1-9][0-9]*[smhd])$""").matches(cleanLease)
+    val isValid = nameOk && macOk && ipOk && leaseOk
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = if (draft.sectionName.isNullOrBlank()) "Add static DHCP lease" else "Edit static DHCP lease",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            OutlinedTextField(
+                value = nameText,
+                onValueChange = { nameText = it },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                label = { Text("Hostname (optional)") },
+                placeholder = { Text("server-lan") },
+                isError = !nameOk,
+                singleLine = true,
+            )
+            OutlinedTextField(
+                value = macText,
+                onValueChange = { macText = it },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                label = { Text("MAC address") },
+                placeholder = { Text("AA:BB:CC:DD:EE:01") },
+                isError = macText.isNotBlank() && !macOk,
+                singleLine = true,
+            )
+            if (draft.extraMacs.isNotEmpty()) {
+                Text(
+                    text = "Additional MACs preserved on save: ${draft.extraMacs.joinToString(", ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            OutlinedTextField(
+                value = ipText,
+                onValueChange = { ipText = it },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                label = { Text("IPv4 address") },
+                placeholder = { Text("192.168.1.50") },
+                isError = ipText.isNotBlank() && !ipOk,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                singleLine = true,
+            )
+            OutlinedTextField(
+                value = leaseText,
+                onValueChange = { leaseText = it },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                label = { Text("Lease time (optional)") },
+                placeholder = { Text("12h") },
+                supportingText = { Text("Leave blank for default, or use 30m, 12h, 1d, or infinite") },
+                isError = !leaseOk,
+                singleLine = true,
+            )
+            OpsPrimaryButton(
+                text = "Apply (30s rollback)",
+                enabled = isValid,
+                onClick = { onSave(cleanName, macText.trim(), ipText.trim(), cleanLease) },
                 modifier = Modifier.fillMaxWidth(),
             )
         }

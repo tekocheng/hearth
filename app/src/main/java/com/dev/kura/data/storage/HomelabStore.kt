@@ -286,6 +286,14 @@ class HomelabStore(context: Context) {
         prefs.edit { putBoolean(KEY_WIZARD_COMPLETED, completed) }
     }
 
+    fun isOwnerVerified(): Boolean = synchronized(prefsLock) {
+        prefs.getBoolean(KEY_OWNER_VERIFIED, false)
+    }
+
+    fun setOwnerVerified(verified: Boolean) = synchronized(prefsLock) {
+        prefs.edit { putBoolean(KEY_OWNER_VERIFIED, verified) }
+    }
+
     private fun readStringSet(key: String): Set<String> {
         val raw = prefs.getString(key, "").orEmpty()
         if (raw.isBlank()) return emptySet()
@@ -414,6 +422,7 @@ class HomelabStore(context: Context) {
         private const val KEY_LOCK_AUTO_SECONDS = "app_lock_auto_seconds"
         private const val KEY_LOCK_BLOCK_SCREENSHOTS = "app_lock_block_screenshots"
         private const val KEY_WIZARD_COMPLETED = "setup_wizard_completed"
+        private const val KEY_OWNER_VERIFIED = "owner_github_verified"
         private const val MAX_KNOWN_MACS = 500
         private val ALLOWED_NOTIF_INTERVALS = setOf(15, 30, 60, 180, 360)
         private val ALLOWED_LOCK_DELAYS = setOf(0, 60, 300)

@@ -20,6 +20,7 @@ import com.dev.kura.data.model.OpenWrtDhcpPool
 import com.dev.kura.data.model.OpenWrtFirewallSnapshot
 import com.dev.kura.data.model.OpenWrtInterfaceInfo
 import com.dev.kura.data.model.OpenWrtSqmQueue
+import com.dev.kura.data.model.OpenWrtStaticLease
 import com.dev.kura.data.model.PiholeSummary
 import com.dev.kura.data.model.PortainerEndpointInfo
 import com.dev.kura.data.model.SshKnownHost
@@ -37,6 +38,12 @@ enum class DockerViewMode(val label: String) {
 enum class NetworkViewMode(val label: String) {
     DNS_DHCP("DNS & DHCP"),
     OPENWRT("OpenWrt"),
+}
+
+enum class OpenWrtSection(val label: String) {
+    SYSTEM("System"),
+    DHCP("DHCP"),
+    RULES("SQM & FW"),
 }
 
 enum class DockerFilter(val label: String) {
@@ -94,6 +101,19 @@ sealed interface PendingConfirm {
         val customDnsRaw: String,
     ) : PendingConfirm
 
+    data class SaveStaticLease(
+        val sectionName: String?,
+        val name: String,
+        val mac: String,
+        val ip: String,
+        val leaseTime: String,
+        val extraMacs: List<String> = emptyList(),
+    ) : PendingConfirm
+
+    data class DeleteStaticLease(
+        val lease: OpenWrtStaticLease,
+    ) : PendingConfirm
+
     data class SaveSqmQueue(
         val queue: OpenWrtSqmQueue,
         val enabled: Boolean,
@@ -141,6 +161,9 @@ data class HomelabUiState(
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val dynamicColor: Boolean = false,
     val notificationSettings: NotificationSettings = NotificationSettings(),
+    val ownerVerified: Boolean = false,
+    val ownerVerifyBusy: Boolean = false,
+    val ownerVerifyError: String? = null,
     val appLockSettings: AppLockSettings = AppLockSettings(),
     val isAppLocked: Boolean = false,
     val appLockError: String? = null,
@@ -183,9 +206,11 @@ data class HomelabUiState(
     val dhcpError: String? = null,
     val dhcpQuery: String = "",
     val networkViewMode: NetworkViewMode = NetworkViewMode.DNS_DHCP,
+    val openWrtSection: OpenWrtSection = OpenWrtSection.SYSTEM,
     val openWrtBoard: OpenWrtBoardInfo? = null,
     val openWrtInterfaces: List<OpenWrtInterfaceInfo> = emptyList(),
     val openWrtDhcpPools: List<OpenWrtDhcpPool> = emptyList(),
+    val openWrtStaticLeases: List<OpenWrtStaticLease> = emptyList(),
     val openWrtDhcpPoolsError: String? = null,
     val openWrtSqm: List<OpenWrtSqmQueue> = emptyList(),
     val openWrtSqmError: String? = null,

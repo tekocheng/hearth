@@ -2,6 +2,7 @@ package com.dev.kura.data.network
 
 import com.dev.kura.data.model.DhcpLeaseItem
 import com.dev.kura.data.model.OpenWrtBoardInfo
+import com.dev.kura.data.model.OpenWrtDhcpConfig
 import com.dev.kura.data.model.OpenWrtDhcpLeaseDto
 import com.dev.kura.data.model.OpenWrtDhcpPool
 import com.dev.kura.data.model.OpenWrtFirewallRedirect
@@ -10,6 +11,7 @@ import com.dev.kura.data.model.OpenWrtFirewallSnapshot
 import com.dev.kura.data.model.OpenWrtFirewallZone
 import com.dev.kura.data.model.OpenWrtInterfaceInfo
 import com.dev.kura.data.model.OpenWrtSqmQueue
+import com.dev.kura.data.model.OpenWrtStaticLease
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -129,17 +131,158 @@ class OpenWrtUbusClient(
         "Interface $clean restarted."
     }
 
-    suspend fun fetchDhcpPools(
+    suspend fun fetchDhcpConfig(
         rawUrl: String,
         username: String,
         password: String,
-    ): List<OpenWrtDhcpPool> = withContext(Dispatchers.IO) {
+    ): OpenWrtDhcpConfig = withContext(Dispatchers.IO) {
         val args = buildJsonObject { put("config", "dhcp") }
         val res = authedCall(rawUrl, username, password, "uci", "get", args)
         if (res.statusCode != 0) {
             throw IOException("OpenWrt ubus uci.get dhcp failed (code ${res.statusCode}).")
         }
-        parseDhcpPools(res.payload)
+        OpenWrtDhcpConfig(
+            pools = parseDhcpPools(res.payload),
+            staticLeases = parseStaticLeases(res.payload),
+        )
+    }
+
+    suspend fun saveStaticLease(
+        rawUrl: String,
+        username: String,
+        password: String,
+        sectionName: String?,
+        name: String,
+        mac: String,
+        ip: String,
+        leaseTime: String,
+        extraMacs: List<String> = emptyList(),
+    ): String = withContext(Dispatchers.IO) {
+        val cleanMac = normalizeAndValidateMac(mac)
+        val cleanExtras = extraMacs.map(::normalizeAndValidateMac).filterNot { it == cleanMac }.distinct()
+        val cleanIp = ip.trim()
+        if (!isValidIpv4(cleanIp)) throw IOException("Invalid IPv4 address: $cleanIp")
+        val cleanName = name.trim()
+        if (cleanName.isNotEmpty() && !HOST_NAME_REGEX.matches(cleanName)) {
+            throw IOException("Invalid hostname (use letters, digits, '-', '_', or '.').")
+        }
+        val cleanLease = leaseTime.trim().lowercase(Locale.ROOT)
+        if (cleanLease.isNotEmpty() && !LEASE_TIME_REGEX.matches(cleanLease)) {
+            throw IOException("Invalid lease time (example: 12h, 24h, 1d, 30m, or infinite).")
+        }
+        val values = buildJsonObject {
+            if (cleanExtras.isEmpty()) {
+                put("mac", cleanMac)
+            } else {
+                put("mac", buildJsonArray { (listOf(cleanMac) + cleanExtras).forEach(::add) })
+            }
+            put("ip", cleanIp)
+            if (cleanName.isNotEmpty()) put("name", cleanName)
+            if (cleanLease.isNotEmpty()) put("leasetime", cleanLease)
+        }
+        if (sectionName.isNullOrBlank()) {
+            val addRes = authedCall(
+                rawUrl,
+                username,
+                password,
+                "uci",
+                "add",
+                buildJsonObject {
+                    put("config", "dhcp")
+                    put("type", "host")
+                    put("values", values)
+                },
+            )
+            if (addRes.statusCode != 0) {
+                throw IOException("Failed uci.add dhcp host (code ${addRes.statusCode}).")
+            }
+        } else {
+            val setRes = authedCall(
+                rawUrl,
+                username,
+                password,
+                "uci",
+                "set",
+                buildJsonObject {
+                    put("config", "dhcp")
+                    put("section", sectionName)
+                    put("values", values)
+                },
+            )
+            if (setRes.statusCode != 0) {
+                throw IOException("Failed uci.set dhcp.$sectionName (code ${setRes.statusCode}).")
+            }
+            if (cleanName.isEmpty()) deleteDhcpOption(rawUrl, username, password, sectionName, "name")
+            if (cleanLease.isEmpty()) deleteDhcpOption(rawUrl, username, password, sectionName, "leasetime")
+        }
+        val label = cleanName.ifBlank { cleanIp }
+        applyUciWithRollback(
+            rawUrl = rawUrl,
+            username = username,
+            password = password,
+            config = "dhcp",
+            unchangedMessage = "No static lease changes to apply.",
+            appliedMessage = "Static lease $label ($cleanIp) applied & confirmed.",
+        )
+    }
+
+    suspend fun deleteStaticLease(
+        rawUrl: String,
+        username: String,
+        password: String,
+        lease: OpenWrtStaticLease,
+    ): String = withContext(Dispatchers.IO) {
+        if (lease.sectionName.isBlank()) throw IOException("Static lease section name is empty.")
+        val delRes = authedCall(
+            rawUrl,
+            username,
+            password,
+            "uci",
+            "delete",
+            buildJsonObject {
+                put("config", "dhcp")
+                put("section", lease.sectionName)
+            },
+        )
+        if (delRes.statusCode != 0) {
+            throw IOException("Failed uci.delete dhcp.${lease.sectionName} (code ${delRes.statusCode}).")
+        }
+        val label = lease.name.ifBlank { lease.ip.ifBlank { lease.mac } }
+        applyUciWithRollback(
+            rawUrl = rawUrl,
+            username = username,
+            password = password,
+            config = "dhcp",
+            unchangedMessage = "No static lease changes to apply.",
+            appliedMessage = "Static lease $label removed & confirmed.",
+        )
+    }
+
+    private fun deleteDhcpOption(
+        rawUrl: String,
+        username: String,
+        password: String,
+        sectionName: String,
+        option: String,
+    ) {
+        val delRes = authedCall(
+            rawUrl,
+            username,
+            password,
+            "uci",
+            "delete",
+            buildJsonObject {
+                put("config", "dhcp")
+                put("section", sectionName)
+                put("option", option)
+            },
+        )
+        if (delRes.statusCode != 0 && delRes.statusCode != UBUS_NOT_FOUND && delRes.statusCode != UBUS_NO_DATA) {
+            LabHttp.runSuspendCatching {
+                authedCall(rawUrl, username, password, "uci", "revert", buildJsonObject { put("config", "dhcp") })
+            }
+            throw IOException("Failed uci.delete dhcp.$sectionName.$option (code ${delRes.statusCode}); staged changes reverted.")
+        }
     }
 
     suspend fun updateDhcpPool(
@@ -186,24 +329,7 @@ class OpenWrtUbusClient(
             throw IOException("Failed uci.set dhcp.${pool.sectionName} (code ${setRes.statusCode}).")
         }
         if (nextOptions.isEmpty() && pool.rawDhcpOptions.any { it.startsWith("6,") }) {
-            val delRes = authedCall(
-                rawUrl,
-                username,
-                password,
-                "uci",
-                "delete",
-                buildJsonObject {
-                    put("config", "dhcp")
-                    put("section", pool.sectionName)
-                    put("option", "dhcp_option")
-                },
-            )
-            if (delRes.statusCode != 0 && delRes.statusCode != UBUS_NO_DATA) {
-                LabHttp.runSuspendCatching {
-                    authedCall(rawUrl, username, password, "uci", "revert", buildJsonObject { put("config", "dhcp") })
-                }
-                throw IOException("Failed uci.delete dhcp.${pool.sectionName}.dhcp_option (code ${delRes.statusCode}); staged changes reverted.")
-            }
+            deleteDhcpOption(rawUrl, username, password, pool.sectionName, "dhcp_option")
         }
         val targetLabel = pool.interfaceName.ifBlank { pool.sectionName }
         applyUciWithRollback(
@@ -436,12 +562,62 @@ class OpenWrtUbusClient(
         const val ANONYMOUS_SESSION = "00000000000000000000000000000000"
         private const val UBUS_PERMISSION_DENIED = 6
         private const val UBUS_NO_DATA = 5
+        private const val UBUS_NOT_FOUND = 4
         private const val SQM_ROLLBACK_SECONDS = 30
         private const val MAX_BYTES = 1024L * 1024L
         private const val EPOCH_THRESHOLD = 1_000_000_000L
         private val IFACE_NAME_REGEX = Regex("""^[a-zA-Z0-9_.-]{1,32}$""")
         private val LEASE_TIME_REGEX = Regex("""^(infinite|[1-9][0-9]*[smhd])$""")
         private val DNS_IP_REGEX = Regex("""^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9a-fA-F:]+)$""")
+        private val MAC_REGEX = Regex("""^([0-9A-F]{2}:){5}[0-9A-F]{2}$""")
+        private val HOST_NAME_REGEX = Regex("""^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$""")
+
+        fun normalizeAndValidateMac(raw: String): String {
+            val clean = raw.trim().uppercase(Locale.ROOT).replace('-', ':')
+            if (!MAC_REGEX.matches(clean)) {
+                throw IOException("Invalid MAC address (example: AA:BB:CC:DD:EE:01).")
+            }
+            return clean
+        }
+
+        fun isValidIpv4(raw: String): Boolean {
+            val parts = raw.trim().split('.')
+            if (parts.size != 4) return false
+            return parts.all { p -> p.isNotEmpty() && p.all(Char::isDigit) && (p.toIntOrNull() ?: 999) in 0..255 }
+        }
+
+        private fun ipv4SortKey(ip: String): Long {
+            val parts = ip.trim().split('.')
+            if (parts.size != 4) return Long.MAX_VALUE
+            var out = 0L
+            for (p in parts) {
+                val n = p.toLongOrNull() ?: return Long.MAX_VALUE
+                if (n !in 0L..255L) return Long.MAX_VALUE
+                out = (out shl 8) or n
+            }
+            return out
+        }
+
+        fun parseStaticLeases(payload: JsonObject?): List<OpenWrtStaticLease> {
+            val values = payload?.get("values") as? JsonObject ?: return emptyList()
+            return values.entries.mapNotNull { (key, elem) ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                if (obj[".type"]?.jsonPrimitive?.contentOrNull != "host") return@mapNotNull null
+                val section = obj[".name"]?.jsonPrimitive?.contentOrNull?.ifBlank { key } ?: key
+                val allMacs = jsonStringList(obj, "mac").map { it.uppercase(Locale.ROOT) }
+                val mac = allMacs.firstOrNull().orEmpty()
+                val ip = obj["ip"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                if (mac.isEmpty() && ip.isEmpty()) return@mapNotNull null
+                OpenWrtStaticLease(
+                    sectionName = section,
+                    name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
+                    mac = mac,
+                    ip = ip,
+                    leaseTime = obj["leasetime"]?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
+                    extraMacs = allMacs.drop(1),
+                )
+            }.sortedWith(compareBy({ ipv4SortKey(it.ip) }, { it.name.lowercase(Locale.ROOT) }, { it.mac }))
+        }
 
         fun parseDhcpPools(payload: JsonObject?): List<OpenWrtDhcpPool> {
             val values = payload?.get("values") as? JsonObject ?: return emptyList()
@@ -672,17 +848,6 @@ class OpenWrtUbusClient(
                     expiresSeconds = remaining,
                 )
             }.sortedBy { ipv4SortKey(it.ipAddress) }
-        }
-
-        private fun ipv4SortKey(ip: String): Long {
-            val parts = ip.split('.')
-            if (parts.size != 4) return Long.MAX_VALUE
-            var acc = 0L
-            for (p in parts) {
-                val n = p.toLongOrNull() ?: return Long.MAX_VALUE
-                acc = (acc shl 8) or (n and 0xFFL)
-            }
-            return acc
         }
     }
 }

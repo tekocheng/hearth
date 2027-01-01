@@ -9,7 +9,6 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -58,7 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,6 +77,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dev.kura.data.model.SshProfile
 import com.dev.kura.data.network.ArmbianSshClient
 import com.dev.kura.data.network.SshSessionHub
+import com.dev.kura.ui.theme.LocalLabSemanticColors
 
 internal data class QuickCommand(val title: String, val note: String, val command: String)
 
@@ -148,16 +150,6 @@ internal val OPENWRT_COMMANDS = listOf(
 internal fun quickCommandsFor(profile: SshProfile): List<QuickCommand> =
     if (profile == SshProfile.OPENWRT) OPENWRT_COMMANDS else ARMBIAN_COMMANDS
 
-private val TERM_BG = Color(0xFF0B0E11)
-private val TERM_BAR = Color(0xFF13181D)
-private val TERM_BORDER = Color(0xFF28323B)
-private val TERM_TEXT = Color(0xFFE6ECEB)
-private val TERM_MUTED = Color(0xFF9AA8B5)
-private val TERM_TEAL = Color(0xFF2FA6A0)
-private val TERM_OK = Color(0xFF56C28E)
-private val TERM_WARN = Color(0xFFE3B34C)
-private val TERM_ERR = Color(0xFFE87A7A)
-
 private fun isBatteryRestricted(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     return pm != null && !pm.isIgnoringBatteryOptimizations(context.packageName)
@@ -171,6 +163,8 @@ fun TerminalTab(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val cs = MaterialTheme.colorScheme
+    val sem = LocalLabSemanticColors.current
     // Observe SshSessionHub locally so high-frequency PTY output never recomposes sibling tabs.
     val sshState by SshSessionHub.state.collectAsState()
     val ssh = sshState
@@ -226,11 +220,11 @@ fun TerminalTab(
     }
 
     val (statusLabel, statusColor) = when {
-        ssh.awaitingTrust -> "Verifying" to TERM_WARN
-        ssh.connecting -> "Connecting" to TERM_WARN
-        ssh.connected -> "Connected" to TERM_OK
-        ssh.error != null -> "Failed" to TERM_ERR
-        else -> "Disconnected" to TERM_MUTED
+        ssh.awaitingTrust -> "Verifying host key" to sem.warning
+        ssh.connecting -> "Connecting" to sem.warning
+        ssh.connected -> "Connected" to sem.ok
+        ssh.error != null -> "Failed" to cs.error
+        else -> "Disconnected" to cs.onSurfaceVariant
     }
 
     fun submitInput(cmd: String) {
@@ -242,80 +236,84 @@ fun TerminalTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(TERM_BG)
+            .background(cs.background)
             .imePadding(),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(TERM_BAR)
-                .padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+                .background(cs.surfaceContainer),
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    text = ssh.targetLabel.ifBlank { resolvedTarget ?: "${activeProfile.label} Terminal" },
-                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
-                    fontWeight = FontWeight.SemiBold,
-                    color = TERM_TEXT,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor,
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = { showHistorySheet = true },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .semantics { contentDescription = "Command history" },
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.History, contentDescription = null, tint = TERM_TEXT)
+                    OpsStatusDot(color = statusColor)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = ssh.targetLabel.ifBlank { resolvedTarget ?: "${activeProfile.label} Terminal" },
+                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                        )
+                    }
                 }
-                IconButton(
-                    onClick = { showQuickSheet = true },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .semantics { contentDescription = "Quick commands" },
-                ) {
-                    Icon(Icons.Rounded.Bolt, contentDescription = null, tint = TERM_TEXT)
-                }
-                if (ssh.connected || ssh.connecting) {
-                    TerminalBarAction("Disconnect", TERM_ERR) { vm.disconnectSshTerminal() }
-                } else {
-                    TerminalBarAction("Connect", TERM_TEAL, enabled = hasSshCreds && resolvedTarget != null) {
-                        connectWithNotif(null)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showHistorySheet = true },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .semantics { contentDescription = "Command history" },
+                    ) {
+                        Icon(Icons.Rounded.History, contentDescription = null, tint = cs.onSurfaceVariant)
+                    }
+                    IconButton(
+                        onClick = { showQuickSheet = true },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .semantics { contentDescription = "Quick commands" },
+                    ) {
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = cs.onSurfaceVariant)
+                    }
+                    if (ssh.connected || ssh.connecting) {
+                        OpsQuietButton(
+                            text = "Stop",
+                            color = cs.error,
+                            onClick = vm::disconnectSshTerminal,
+                        )
                     }
                 }
             }
-        }
-        if (!ssh.connected && !ssh.connecting) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(TERM_BAR)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
+            if (!ssh.connected && !ssh.connecting) {
                 OpsSegmentedSwitch(
                     items = SshProfile.entries,
                     selectedItem = activeProfile,
                     labelOf = { it.label },
                     onSelect = vm::selectSshProfile,
-                    containerColor = TERM_BG,
-                    indicatorColor = Color(0xFF173535),
-                    selectedTextColor = Color(0xFFA0E4E0),
-                    unselectedTextColor = TERM_MUTED,
-                    borderColor = TERM_BORDER,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                 )
             }
         }
         Box(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = TERM_BORDER)
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = cs.outlineVariant.copy(alpha = 0.7f),
+            )
             OpsOverlayProgress(
                 visible = ssh.connecting,
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -329,185 +327,89 @@ fun TerminalTab(
         ) {
             when {
                 !ssh.connected && !ssh.connecting && !ssh.awaitingTrust && ssh.output.isEmpty() -> {
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (ssh.error != null) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = TERM_BAR,
-                                border = BorderStroke(1.dp, TERM_ERR.copy(alpha = 0.6f)),
-                                modifier = Modifier.fillMaxWidth(),
+                        Column(
+                            modifier = Modifier.widthIn(max = 320.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(cs.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = ssh.error,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = TERM_ERR,
-                                    modifier = Modifier.padding(12.dp),
+                                Icon(
+                                    imageVector = Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(24.dp),
                                 )
                             }
-                        }
-                        if (!hasSshCreds || resolvedTarget == null) {
                             Text(
-                                text = "Configure the ${activeProfile.label} SSH target and password or OpenSSH key in Settings to open a session here.",
+                                text = resolvedTarget ?: "${activeProfile.label} SSH",
+                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onBackground,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = when {
+                                    ssh.error != null -> ssh.error
+                                    !hasSshCreds || resolvedTarget == null -> "Configure SSH credentials in Settings -> OpenWrt & SSH."
+                                    else -> "Ready to open an interactive shell. Use the top bar for History and Quick Commands."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TERM_MUTED,
+                                color = if (ssh.error != null) cs.error else cs.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TerminalBarAction("Open Settings", TERM_TEAL, filled = true) { vm.selectTab(4) }
-                                TerminalBarAction("External SSH app", TERM_TEXT) {
-                                    HomelabFormat.openSshClient(context, rawSshTarget, fallbackUrl)
-                                        .onFailure { err -> vm.postNotice(err.message ?: "Failed to open SSH app.") }
-                                }
-                            }
-                        } else {
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.Center,
                             ) {
-                                TerminalBarAction("Connect $resolvedTarget", TERM_TEAL, filled = true) {
-                                    connectWithNotif(null)
-                                }
-                                TerminalBarAction("External SSH app", TERM_MUTED) {
-                                    HomelabFormat.openSshClient(context, rawSshTarget, fallbackUrl)
-                                        .onFailure { err -> vm.postNotice(err.message ?: "Failed to open SSH app.") }
-                                }
-                            }
-                        }
-
-                        if (batteryRestricted) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = TERM_BAR,
-                                border = BorderStroke(1.dp, TERM_WARN.copy(alpha = 0.55f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                )
-                                            }.onFailure {
-                                                vm.postNotice("Open App Info > Hearth > Battery > Unrestricted.")
-                                            }
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "Battery optimization is active. Set it to Unrestricted so SSH stays alive in background.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TERM_WARN,
-                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                if (!hasSshCreds || resolvedTarget == null) {
+                                    OpsPrimaryButton(
+                                        text = "Open Settings",
+                                        onClick = { vm.selectTab(4) },
                                     )
-                                    Text(
-                                        text = "Open",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TERM_TEXT,
+                                } else {
+                                    OpsPrimaryButton(
+                                        text = "Connect",
+                                        onClick = { connectWithNotif(null) },
                                     )
                                 }
+                                OpsQuietButton(
+                                    text = "External SSH",
+                                    color = cs.onSurfaceVariant,
+                                    onClick = {
+                                        HomelabFormat.openSshClient(context, rawSshTarget, fallbackUrl)
+                                            .onFailure { err -> vm.postNotice(err.message ?: "Failed to open SSH app.") }
+                                    },
+                                )
                             }
-                        }
-
-                        if (state.sshHistory.isNotEmpty()) {
-                            Text(
-                                text = "Command history (${state.sshHistory.size})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TERM_MUTED,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = TERM_BAR,
-                                border = BorderStroke(1.dp, TERM_BORDER),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column {
-                                    state.sshHistory.take(5).forEachIndexed { idx, cmd ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable(enabled = hasSshCreds && resolvedTarget != null) {
-                                                    connectWithNotif(cmd)
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = cmd,
-                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                                color = TERM_TEXT,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            if (batteryRestricted) {
+                                OpsQuietButton(
+                                    text = "Disable battery optimization",
+                                    color = sem.warning,
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                             )
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = TERM_TEAL, modifier = Modifier.size(16.dp))
+                                        }.onFailure {
+                                            vm.postNotice("Open App Info > Hearth > Battery > Unrestricted.")
                                         }
-                                        if (idx < state.sshHistory.take(5).lastIndex) {
-                                            HorizontalDivider(color = TERM_BORDER)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Text(
-                            text = "${activeProfile.label} quick commands",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TERM_MUTED,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = TERM_BAR,
-                            border = BorderStroke(1.dp, TERM_BORDER),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column {
-                                quickCommands.forEachIndexed { idx, item ->
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                if (hasSshCreds && resolvedTarget != null) {
-                                                    connectWithNotif(item.command)
-                                                } else {
-                                                    HomelabFormat.copyToClipboard(context, item.title, item.command)
-                                                    vm.postNotice("Copied: ${item.title}. Configure SSH credentials in Settings.")
-                                                }
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = TERM_TEXT,
-                                        )
-                                        Text(
-                                            text = item.command,
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
-                                            color = TERM_TEAL,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (idx < quickCommands.lastIndex) {
-                                        HorizontalDivider(color = TERM_BORDER)
-                                    }
-                                }
+                                    },
+                                )
                             }
                         }
                     }
@@ -516,16 +418,16 @@ fun TerminalTab(
                     Text(
                         text = "Waiting for SSH host key verification...",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = TERM_WARN,
-                        modifier = Modifier.padding(14.dp),
+                        color = sem.warning,
+                        modifier = Modifier.padding(16.dp),
                     )
                 }
                 ssh.connecting && ssh.output.isEmpty() -> {
                     Text(
                         text = "Connecting to ${ssh.targetLabel}...",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = TERM_MUTED,
-                        modifier = Modifier.padding(14.dp),
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
                     )
                 }
                 else -> {
@@ -535,7 +437,7 @@ fun TerminalTab(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(vScroll)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Text(
                                 text = ssh.output.ifEmpty { "Session open. Waiting for output..." },
@@ -544,7 +446,7 @@ fun TerminalTab(
                                     fontSize = 11.5.sp,
                                     lineHeight = 16.sp,
                                 ),
-                                color = TERM_TEXT,
+                                color = cs.onBackground,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -554,7 +456,7 @@ fun TerminalTab(
         }
 
         if (ssh.error != null && ssh.output.isNotEmpty()) {
-            Surface(color = TERM_BAR, modifier = Modifier.fillMaxWidth()) {
+            Surface(color = cs.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -565,89 +467,101 @@ fun TerminalTab(
                     Text(
                         text = ssh.error,
                         style = MaterialTheme.typography.labelSmall,
-                        color = TERM_ERR,
+                        color = cs.error,
                         modifier = Modifier.weight(1f).padding(end = 8.dp),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    TerminalBarAction("Reconnect", TERM_TEAL) { connectWithNotif(ssh.initialCommand) }
+                    OpsQuietButton(
+                        text = "Reconnect",
+                        color = cs.primary,
+                        onClick = { connectWithNotif(ssh.initialCommand) },
+                    )
                 }
             }
         }
 
-        HorizontalDivider(color = TERM_BORDER)
-        Row(
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = cs.outlineVariant.copy(alpha = 0.7f),
+        )
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(TERM_BAR)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .background(cs.surfaceContainer)
+                .padding(bottom = 8.dp + LocalBottomBarPadding.current),
         ) {
-            TerminalKey("Ctrl+C", ssh.connected) { vm.sendSshRaw(byteArrayOf(0x03)) }
-            TerminalKey("Tab", ssh.connected) { vm.sendSshRaw(byteArrayOf(0x09)) }
-            TerminalKey("Up", ssh.connected) { vm.sendSshRaw("\u001b[A".toByteArray(Charsets.US_ASCII)) }
-            TerminalKey("Down", ssh.connected) { vm.sendSshRaw("\u001b[B".toByteArray(Charsets.US_ASCII)) }
-            TerminalKey("y", ssh.connected) { vm.sendSshLine("y", recordHistory = false) }
-            TerminalKey("n", ssh.connected) { vm.sendSshLine("n", recordHistory = false) }
-            TerminalKey("Enter", ssh.connected) { vm.sendSshRaw(byteArrayOf(0x0D)) }
-            TerminalKey("Clear", ssh.output.isNotEmpty()) { vm.clearSshOutput() }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(TERM_BAR)
-                .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 8.dp + LocalBottomBarPadding.current),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                enabled = ssh.connected,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp),
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        if (ssh.connected) "Type command and send" else "Connect SSH to type",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = TERM_MUTED,
-                    )
-                },
-                textStyle = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    color = TERM_TEXT,
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { submitInput(input) }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = TERM_TEAL,
-                    unfocusedBorderColor = TERM_BORDER,
-                    disabledBorderColor = TERM_BORDER.copy(alpha = 0.5f),
-                    focusedContainerColor = TERM_BG,
-                    unfocusedContainerColor = TERM_BG,
-                    disabledContainerColor = TERM_BG,
-                    cursorColor = TERM_TEAL,
-                    focusedTextColor = TERM_TEXT,
-                    unfocusedTextColor = TERM_TEXT,
-                    disabledTextColor = TERM_MUTED,
-                ),
-            )
-            IconButton(
-                onClick = { submitInput(input) },
-                enabled = ssh.connected,
+            Row(
                 modifier = Modifier
-                    .size(44.dp)
-                    .semantics { contentDescription = "Send SSH command" },
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = null,
-                    tint = if (ssh.connected) TERM_TEAL else TERM_MUTED.copy(alpha = 0.5f),
+                TerminalKey("Ctrl+C", ssh.connected) { vm.sendSshRaw(byteArrayOf(0x03)) }
+                TerminalKey("Tab", ssh.connected) { vm.sendSshRaw(byteArrayOf(0x09)) }
+                TerminalKey("Up", ssh.connected) { vm.sendSshRaw("\u001b[A".toByteArray(Charsets.US_ASCII)) }
+                TerminalKey("Down", ssh.connected) { vm.sendSshRaw("\u001b[B".toByteArray(Charsets.US_ASCII)) }
+                TerminalKey("y", ssh.connected) { vm.sendSshLine("y", recordHistory = false) }
+                TerminalKey("n", ssh.connected) { vm.sendSshLine("n", recordHistory = false) }
+                TerminalKey("Enter", ssh.connected) { vm.sendSshRaw(byteArrayOf(0x0D)) }
+                TerminalKey("Clear", ssh.output.isNotEmpty()) { vm.clearSshOutput() }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 6.dp, top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    enabled = ssh.connected,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            if (ssh.connected) "Type command" else "Connect SSH to type",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = cs.onSurfaceVariant,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        color = cs.onSurface,
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitInput(input) }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = cs.primary,
+                        unfocusedBorderColor = cs.outlineVariant.copy(alpha = 0.7f),
+                        disabledBorderColor = cs.outlineVariant.copy(alpha = 0.4f),
+                        focusedContainerColor = cs.background,
+                        unfocusedContainerColor = cs.background,
+                        disabledContainerColor = cs.background,
+                        cursorColor = cs.primary,
+                        focusedTextColor = cs.onSurface,
+                        unfocusedTextColor = cs.onSurface,
+                        disabledTextColor = cs.onSurfaceVariant,
+                    ),
                 )
+                IconButton(
+                    onClick = { submitInput(input) },
+                    enabled = ssh.connected,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .semantics { contentDescription = "Send SSH command" },
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = null,
+                        tint = if (ssh.connected) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.45f),
+                    )
+                }
             }
         }
     }
@@ -669,7 +583,7 @@ fun TerminalTab(
                     if (state.sshHistory.isNotEmpty()) {
                         OpsQuietButton(
                             text = "Clear all",
-                            color = MaterialTheme.colorScheme.error,
+                            color = cs.error,
                             onClick = {
                                 vm.clearSshHistory()
                                 showHistorySheet = false
@@ -681,7 +595,7 @@ fun TerminalTab(
                     Text(
                         text = "No saved commands yet. Commands sent from Terminal appear here.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = cs.onSurfaceVariant,
                     )
                 } else {
                     OpsPanel {
@@ -714,7 +628,7 @@ fun TerminalTab(
                                             .size(44.dp)
                                             .semantics { contentDescription = "Run $cmd" },
                                     ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = cs.primary)
                                     }
                                     IconButton(
                                         onClick = { vm.removeSshHistoryItem(cmd) },
@@ -722,11 +636,11 @@ fun TerminalTab(
                                             .size(44.dp)
                                             .semantics { contentDescription = "Remove $cmd" },
                                     ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.Close, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
                                     }
                                 }
                                 if (idx < state.sshHistory.lastIndex) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.6f))
                                 }
                             }
                         }
@@ -746,30 +660,32 @@ fun TerminalTab(
             ) {
                 Text("${activeProfile.label} quick commands", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 OpsPanel {
-                    quickCommands.forEachIndexed { idx, item ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showQuickSheet = false
-                                    if (ssh.connected) vm.sendSshLine(item.command, recordHistory = true)
-                                    else connectWithNotif(item.command)
-                                }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                item.command,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(item.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (idx < quickCommands.lastIndex) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        quickCommands.forEachIndexed { idx, item ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showQuickSheet = false
+                                        if (ssh.connected) vm.sendSshLine(item.command, recordHistory = true)
+                                        else connectWithNotif(item.command)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    item.command,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+                                    color = cs.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(item.note, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            }
+                            if (idx < quickCommands.lastIndex) {
+                                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.6f))
+                            }
                         }
                     }
                 }
@@ -789,55 +705,22 @@ fun TerminalTab(
 }
 
 @Composable
-private fun TerminalBarAction(
-    label: String,
-    accent: Color,
-    enabled: Boolean = true,
-    filled: Boolean = false,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 44.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = if (filled && enabled) accent else TERM_BG,
-            border = BorderStroke(1.dp, if (enabled) accent.copy(alpha = 0.65f) else TERM_BORDER),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                fontWeight = FontWeight.SemiBold,
-                color = when {
-                    !enabled -> TERM_MUTED.copy(alpha = 0.5f)
-                    filled -> TERM_BG
-                    else -> accent
-                },
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-        }
-    }
-}
-
-@Composable
 private fun TerminalKey(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
             .defaultMinSize(minHeight = 44.dp, minWidth = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(4.dp),
-            color = TERM_BG,
-            border = BorderStroke(1.dp, TERM_BORDER),
+            shape = RoundedCornerShape(8.dp),
+            color = cs.surfaceContainerHigh,
         ) {
             Text(
                 text = label,
@@ -845,8 +728,8 @@ private fun TerminalKey(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                 ),
-                color = if (enabled) TERM_TEXT else TERM_MUTED.copy(alpha = 0.5f),
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                color = if (enabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             )
         }
     }

@@ -264,6 +264,20 @@ data class OpenWrtDhcpPool(
     val rawDhcpOptions: List<String> = emptyList(),
 )
 
+data class OpenWrtStaticLease(
+    val sectionName: String,
+    val name: String,
+    val mac: String,
+    val ip: String,
+    val leaseTime: String = "",
+    val extraMacs: List<String> = emptyList(),
+)
+
+data class OpenWrtDhcpConfig(
+    val pools: List<OpenWrtDhcpPool> = emptyList(),
+    val staticLeases: List<OpenWrtStaticLease> = emptyList(),
+)
+
 data class OpenWrtFirewallZone(
     val name: String,
     val input: String,

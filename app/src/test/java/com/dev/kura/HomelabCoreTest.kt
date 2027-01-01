@@ -1128,6 +1128,108 @@ class HomelabCoreTest {
         assertEquals(500, largePools[0].limit)
     }
 
+    @Test
+    fun gitHubAccessGateChecksOwnerNumericIdAndRejectsBadTokens() {
+        val seenHeaders = mutableMapOf<String, String>()
+        val okLogin = kotlinx.coroutines.runBlocking {
+            com.dev.kura.data.network.GitHubAccessGate.verifyToken("ghp_test_token") { uri ->
+                FakeHttpUrlConnection(
+                    uri = uri,
+                    headersCaptured = seenHeaders,
+                    code = 200,
+                    body = """{"id":48650357,"login":"tekocheng"}""",
+                )
+            }
+        }
+        assertEquals("tekocheng", okLogin)
+        assertEquals("Bearer ghp_test_token", seenHeaders["Authorization"])
+        assertEquals("application/vnd.github+json", seenHeaders["Accept"])
+
+        assertThrowsIo {
+            kotlinx.coroutines.runBlocking {
+                com.dev.kura.data.network.GitHubAccessGate.verifyToken("   ") { uri ->
+                    FakeHttpUrlConnection(uri, mutableMapOf(), 200, "{}")
+                }
+            }
+        }
+        assertThrowsIo {
+            kotlinx.coroutines.runBlocking {
+                com.dev.kura.data.network.GitHubAccessGate.verifyToken("bad_tok") { uri ->
+                    FakeHttpUrlConnection(uri, mutableMapOf(), 401, """{"message":"Bad credentials"}""")
+                }
+            }
+        }
+        var wrongOwnerMsg = ""
+        try {
+            kotlinx.coroutines.runBlocking {
+                com.dev.kura.data.network.GitHubAccessGate.verifyToken("other_tok") { uri ->
+                    FakeHttpUrlConnection(uri, mutableMapOf(), 200, """{"id":999,"login":"stranger"}""")
+                }
+            }
+        } catch (e: IOException) {
+            wrongOwnerMsg = e.message.orEmpty()
+        }
+        assertTrue(wrongOwnerMsg.contains("@stranger"))
+    }
+
+    @Test
+    fun openWrtStaticDhcpLeasesParseValidateAddUpdateAndDelete() {
+        val dhcpJson = LabHttp.json.parseToJsonElement(
+            """{"values":{
+                "lan":{".type":"dhcp",".name":"lan","interface":"lan","start":"100","limit":"150","leasetime":"12h"},
+                "cfg01host":{".type":"host",".name":"cfg01host","name":"nas","mac":"aa:bb:cc:dd:ee:10","ip":"192.168.1.10","leasetime":"24h"},
+                "cfg02host":{".type":"host",".name":"cfg02host","name":"switch","mac":["aa:bb:cc:dd:ee:02","aa:bb:cc:dd:ee:99"],"ip":"192.168.1.2"}
+            }}""",
+        ).jsonObject
+        val hosts = OpenWrtUbusClient.parseStaticLeases(dhcpJson)
+        assertEquals(2, hosts.size)
+        assertEquals("switch", hosts[0].name)
+        assertEquals("AA:BB:CC:DD:EE:02", hosts[0].mac)
+        assertEquals(listOf("AA:BB:CC:DD:EE:99"), hosts[0].extraMacs)
+        assertEquals("nas", hosts[1].name)
+        assertEquals("24h", hosts[1].leaseTime)
+
+        assertEquals("AA:BB:CC:DD:EE:01", OpenWrtUbusClient.normalizeAndValidateMac("aa-bb-cc-dd-ee-01"))
+        assertThrowsIo { OpenWrtUbusClient.normalizeAndValidateMac("not-a-mac") }
+        assertTrue(OpenWrtUbusClient.isValidIpv4("192.168.1.50"))
+        assertFalse(OpenWrtUbusClient.isValidIpv4("192.168.1.999"))
+
+        val rpcCalls = mutableListOf<String>()
+        val client = OpenWrtUbusClient { uri ->
+            val buf = java.io.ByteArrayOutputStream()
+            object : FakeHttpUrlConnection(uri, mutableMapOf(), 200, "{}") {
+                override fun getOutputStream(): java.io.OutputStream = buf
+                override fun getInputStream(): java.io.InputStream {
+                    val sent = buf.toString(Charsets.UTF_8.name())
+                    rpcCalls += sent
+                    val reply = when {
+                        sent.contains(""""session","login"""") -> """{"jsonrpc":"2.0","id":1,"result":[0,{"ubus_rpc_session":"tok"}]}"""
+                        sent.contains(""""uci","add"""") -> """{"jsonrpc":"2.0","id":1,"result":[0,{"section":"cfg03new"}]}"""
+                        else -> """{"jsonrpc":"2.0","id":1,"result":[0,{}]}"""
+                    }
+                    return reply.toByteArray(Charsets.UTF_8).inputStream()
+                }
+            }
+        }
+        val addMsg = kotlinx.coroutines.runBlocking {
+            client.saveStaticLease("http://192.168.1.1/ubus", "root", "pw", null, "cam", "aa:bb:cc:dd:ee:30", "192.168.1.30", "12h")
+        }
+        assertTrue(addMsg.contains("confirmed"))
+        assertTrue(rpcCalls.any { it.contains(""""uci","add"""") && it.contains(""""type":"host"""") && it.contains("192.168.1.30") })
+
+        val editMsg = kotlinx.coroutines.runBlocking {
+            client.saveStaticLease("http://192.168.1.1/ubus", "root", "pw", hosts[0].sectionName, "switch", hosts[0].mac, hosts[0].ip, "", hosts[0].extraMacs)
+        }
+        assertTrue(editMsg.contains("confirmed"))
+        assertTrue(rpcCalls.any { it.contains(""""uci","set"""") && it.contains("""["AA:BB:CC:DD:EE:02","AA:BB:CC:DD:EE:99"]""") })
+
+        val delMsg = kotlinx.coroutines.runBlocking {
+            client.deleteStaticLease("http://192.168.1.1/ubus", "root", "pw", hosts[0])
+        }
+        assertTrue(delMsg.contains("removed"))
+        assertTrue(rpcCalls.any { it.contains(""""uci","delete"""") && it.contains("cfg02host") })
+    }
+
     private open class FakeHttpUrlConnection(
         uri: URI,
         private val headersCaptured: MutableMap<String, String>,

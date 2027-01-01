@@ -78,7 +78,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -113,8 +112,6 @@ private val NAV_DESTS = listOf(
     NavDest("Terminal", Icons.Rounded.Terminal),
     NavDest("Settings", Icons.Rounded.Tune),
 )
-
-private val TERM_CHROME_BG = Color(0xFF0B0E11)
 
 internal val LocalBottomBarPadding = staticCompositionLocalOf { 0.dp }
 
@@ -166,15 +163,13 @@ fun HomelabRoot(
 
     val onlineDevices = state.devices.count { it.configured && it.online }
     val configuredDevices = state.devices.count { it.configured }
-    val terminalBlend by remember(pagerState) {
+    val isTerminalHeaderHidden by remember(pagerState) {
         derivedStateOf {
             val pos = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
                 .coerceIn(0f, NAV_DESTS.lastIndex.toFloat())
-            (1f - abs(pos - 3f)).coerceIn(0f, 1f)
+            abs(pos - 3f) < 0.5f
         }
     }
-    val isTerminalHeaderHidden = terminalBlend > 0.5f
-    val baseBg = MaterialTheme.colorScheme.background
     val density = LocalDensity.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
@@ -184,13 +179,7 @@ fun HomelabRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                // Blend root backdrop in draw phase so horizontal swipes never recompose the screen shell.
-                .drawBehind {
-                    val pos = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                        .coerceIn(0f, NAV_DESTS.lastIndex.toFloat())
-                    val blend = (1f - abs(pos - 3f)).coerceIn(0f, 1f)
-                    drawRect(lerp(baseBg, TERM_CHROME_BG, blend))
-                },
+                .background(MaterialTheme.colorScheme.background),
         ) {
             Column(
                 modifier = Modifier
@@ -326,7 +315,6 @@ fun HomelabRoot(
             ) {
                 OpsBottomBar(
                     pagerState = pagerState,
-                    terminalBlend = terminalBlend,
                     sshConnected = state.sshTerminal.connected,
                     onSelect = { target ->
                         vm.selectTab(target)
@@ -394,7 +382,6 @@ fun HomelabRoot(
 @Composable
 private fun OpsBottomBar(
     pagerState: PagerState,
-    terminalBlend: Float,
     sshConnected: Boolean,
     onSelect: (Int) -> Unit,
 ) {
@@ -403,42 +390,14 @@ private fun OpsBottomBar(
     val cs = MaterialTheme.colorScheme
     val isDark = cs.background.luminance() < 0.5f
 
-    // Compact floating frosted capsule tinted from MaterialTheme colorScheme so Monet dynamic color applies.
-    val dockSurface = lerp(
-        cs.surfaceContainer.copy(alpha = if (isDark) 0.88f else 0.90f),
-        Color(0xFF141920).copy(alpha = 0.88f),
-        terminalBlend,
-    )
-    val rimTop = lerp(
-        if (isDark) cs.outlineVariant.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.92f),
-        Color.White.copy(alpha = 0.22f),
-        terminalBlend,
-    )
-    val rimBottom = lerp(
-        if (isDark) cs.outline.copy(alpha = 0.22f) else cs.outlineVariant.copy(alpha = 0.55f),
-        Color.White.copy(alpha = 0.06f),
-        terminalBlend,
-    )
-    val activePillBg = lerp(
-        cs.primaryContainer.copy(alpha = if (isDark) 0.78f else 0.88f),
-        Color.White.copy(alpha = 0.14f),
-        terminalBlend,
-    )
-    val activePillBorder = lerp(
-        cs.primary.copy(alpha = if (isDark) 0.28f else 0.18f),
-        Color.White.copy(alpha = 0.16f),
-        terminalBlend,
-    )
-    val selectedTint = lerp(
-        cs.onPrimaryContainer,
-        Color.White,
-        terminalBlend,
-    )
-    val unselectedTint = lerp(
-        cs.onSurfaceVariant,
-        Color(0xFFB4BEC9),
-        terminalBlend,
-    )
+    // Compact floating frosted capsule using MaterialTheme tokens across all 5 tabs so Monet applies everywhere.
+    val dockSurface = cs.surfaceContainer.copy(alpha = if (isDark) 0.88f else 0.90f)
+    val rimTop = if (isDark) cs.outlineVariant.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.92f)
+    val rimBottom = if (isDark) cs.outline.copy(alpha = 0.22f) else cs.outlineVariant.copy(alpha = 0.55f)
+    val activePillBg = cs.primaryContainer.copy(alpha = if (isDark) 0.78f else 0.88f)
+    val activePillBorder = cs.primary.copy(alpha = if (isDark) 0.28f else 0.18f)
+    val selectedTint = cs.onPrimaryContainer
+    val unselectedTint = cs.onSurfaceVariant
     val pagePos by remember(pagerState) {
         derivedStateOf {
             (pagerState.currentPage + pagerState.currentPageOffsetFraction)

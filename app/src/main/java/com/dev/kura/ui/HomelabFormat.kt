@@ -51,7 +51,7 @@ object HomelabFormat {
     }
 
     fun formatTemp(celsius: Double): String =
-        String.format(Locale.US, "%.1f C", celsius)
+        String.format(Locale.US, "%.1f °C", celsius)
 
     fun formatLeaseDuration(seconds: Long?): String {
         if (seconds == null) return "Static"

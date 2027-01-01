@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,7 +87,10 @@ fun StatusTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Bottom,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(
                             text = if (configuredCount == 0) "Not set" else "$onlineCount / $configuredCount",
                             style = tabularStyle(MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp)),
@@ -95,7 +99,7 @@ fun StatusTab(
                         )
                         Text(
                             text = when {
-                                configuredCount == 0 -> "Add device IPs in Settings"
+                                configuredCount == 0 -> "Add device URLs in Settings > Nodes & web UIs"
                                 state.reachabilityLoading -> "Checking TCP reachability..."
                                 else -> "network nodes responding"
                             },
@@ -118,7 +122,7 @@ fun StatusTab(
             }
         }
 
-        SectionLabel("Network Topology")
+        SectionLabel("Network topology")
         OpsPanel {
             state.devices.forEachIndexed { idx, device ->
                 TopologyNodeRow(
@@ -153,7 +157,7 @@ fun StatusTab(
         }
 
         SectionLabel(
-            text = "Armbian Host (Glances)",
+            text = "Armbian host",
             trailing = state.glances?.let { g ->
                 {
                     Text(
@@ -172,7 +176,7 @@ fun StatusTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "Glances URL is not set. Start your monitoring stack (port 61208) and scan again in Settings.",
+                            text = "Add your Glances URL (port 61208) in Settings > Nodes & web UIs.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -258,7 +262,7 @@ fun StatusTab(
         }
 
         SectionLabel(
-            text = "OpenWrt Router",
+            text = "OpenWrt router",
             trailing = {
                 OpsQuietButton(
                     text = "Details",
@@ -278,7 +282,7 @@ fun StatusTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "OpenWrt ubus is not configured in Settings.",
+                            text = "Add your OpenWrt ubus URL and password in Settings > OpenWrt & SSH.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -303,53 +307,48 @@ fun StatusTab(
                     val upIfaces = state.openWrtInterfaces.count { it.up }
                     val totalIfaces = state.openWrtInterfaces.size
                     val memPct = b.memUsedPercent ?: 0.0
-                    val memColor = usageColor(memPct)
-                    val ifaceColor = if (totalIfaces > 0 && upIfaces == totalIfaces) sem.ok else sem.warning
-                    Column {
-                        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                            TelemetryCell(
-                                label = "RAM",
-                                value = b.memUsedPercent?.let(HomelabFormat::formatPercent) ?: "-",
-                                detail = b.model.ifBlank { b.hostname },
-                                fraction = b.memUsedPercent?.let { (it / 100.0).toFloat() },
-                                accent = memColor,
-                                modifier = Modifier.weight(1f),
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = b.model.ifBlank { b.hostname },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
                             )
-                            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            TelemetryCell(
-                                label = "Load",
-                                value = b.load1?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "-",
-                                detail = b.kernel.ifBlank { "1 min avg" },
-                                fraction = null,
-                                accent = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f),
+                            Text(
+                                text = b.release.ifBlank { "OpenWrt" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                            TelemetryCell(
-                                label = "Uptime",
-                                value = HomelabFormat.formatUptime(b.uptimeSeconds),
-                                detail = b.release.ifBlank { "OpenWrt" },
-                                fraction = null,
-                                accent = sem.ok,
-                                modifier = Modifier.weight(1f),
-                            )
-                            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            TelemetryCell(
-                                label = "Interfaces",
-                                value = if (totalIfaces > 0) "$upIfaces/$totalIfaces" else "-",
-                                detail = if (state.openWrtSqm.isNotEmpty()) "${state.openWrtSqm.count { it.enabled }} SQM active" else "VLAN status",
-                                fraction = if (totalIfaces > 0) upIfaces.toFloat() / totalIfaces.toFloat() else null,
-                                accent = ifaceColor,
-                                modifier = Modifier.weight(1f),
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            CompactStat("RAM", b.memUsedPercent?.let(HomelabFormat::formatPercent) ?: "-", Modifier.weight(1f))
+                            CompactStat("Load", b.load1?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "-", Modifier.weight(1f))
+                            CompactStat("Uptime", HomelabFormat.formatUptime(b.uptimeSeconds), Modifier.weight(1f))
+                            CompactStat("Ifaces", if (totalIfaces > 0) "$upIfaces/$totalIfaces" else "-", Modifier.weight(1f))
+                        }
+                        b.memUsedPercent?.let {
+                            OpsMeterBar(
+                                fraction = (it / 100.0).toFloat(),
+                                color = usageColor(memPct),
                             )
                         }
                     }
                 }
                 else -> {
                     Text(
-                        text = "Waiting for OpenWrt ubus response...",
+                        text = "Loading OpenWrt status...",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(14.dp),
@@ -358,7 +357,7 @@ fun StatusTab(
             }
         }
 
-        SectionLabel("Active Services")
+        SectionLabel("Active services")
         OpsPanel {
             val dockerRunning = state.containers.count { it.isRunning }
             val dockerState = when {
@@ -427,7 +426,10 @@ fun StatusTab(
                 state.secrets.armbianSshPrivateKey,
             )
         }
-        ModalBottomSheet(onDismissRequest = { activeCmdProfile = null }) {
+        ModalBottomSheet(
+            onDismissRequest = { activeCmdProfile = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -435,20 +437,21 @@ fun StatusTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "${profile.label} Terminal (SSH)",
+                    text = "${profile.label} SSH commands",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = if (hasSshCreds) {
-                        "Tap a command to run it directly inside Hearth's built-in SSH terminal (${authMode.label})."
+                        "Runs in the built-in SSH terminal (${authMode.label})."
                     } else {
-                        "Add the ${profile.label} password or OpenSSH key in Settings to run inside Hearth, or use an external SSH app."
+                        "Add credentials in Settings > OpenWrt & SSH, or use an external SSH app."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OpsPanel {
+                OpsPanel(modifier = Modifier.weight(1f, fill = false)) {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     commands.forEachIndexed { idx, item ->
                         Column(
                             modifier = Modifier
@@ -461,7 +464,7 @@ fun StatusTab(
                                         HomelabFormat.copyToClipboard(context, item.title, item.command)
                                         HomelabFormat.openSshClient(context, rawTarget, fallbackUrl)
                                             .onSuccess {
-                                                vm.postNotice("Copied: ${item.title}. Configure SSH credentials in Settings to run in Hearth.")
+                                                vm.postNotice("Copied: ${item.title}. Add SSH credentials in Settings > OpenWrt & SSH.")
                                             }
                                             .onFailure { err ->
                                                 vm.postNotice("Command copied. ${err.message.orEmpty()}")
@@ -480,6 +483,9 @@ fun StatusTab(
                                     text = item.title,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
@@ -504,6 +510,7 @@ fun StatusTab(
                         if (idx < commands.lastIndex) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
+                    }
                     }
                 }
                 if (hasSshCreds) {
@@ -663,7 +670,7 @@ private fun TopologyNodeRow(
             Text(
                 text = if (device.configured) "$statusText · ${device.detail}" else "$statusText · ${device.kind.role}",
                 style = tabularStyle(MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)),
-                color = if (device.online || !device.configured) dotColor else MaterialTheme.colorScheme.error,
+                color = if (device.configured && !device.online) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -688,6 +695,30 @@ private fun TopologyNodeRow(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun CompactStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            style = tabularStyle(MaterialTheme.typography.bodyMedium),
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -719,7 +750,8 @@ private fun ServiceLinkRow(
             Text(
                 text = subtitle,
                 style = tabularStyle(MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)),
-                color = statusColor,
+                color = if (statusColor == MaterialTheme.colorScheme.error) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

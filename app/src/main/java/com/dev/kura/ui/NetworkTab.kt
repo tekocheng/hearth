@@ -25,9 +25,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.HorizontalDivider
@@ -35,7 +37,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -54,6 +59,7 @@ fun NetworkTab(
 ) {
     val context = LocalContext.current
     val sem = LocalLabSemanticColors.current
+    var pinningLease by remember { mutableStateOf<StaticLeaseDraft?>(null) }
 
     val shortcuts = remember(state.config) {
         listOf(
@@ -126,7 +132,7 @@ fun NetworkTab(
                         .verticalScroll(dnsScroll)
                         .padding(horizontal = 16.dp),
                 ) {
-                    SectionLabel("DNS Servers (Armbian)", modifier = Modifier.padding(top = 4.dp))
+                    SectionLabel("DNS servers", modifier = Modifier.padding(top = 4.dp))
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             DnsControlPanel(
@@ -204,16 +210,32 @@ fun NetworkTab(
         }
 
         SectionLabel(
-            text = "DHCP Leases (OpenWrt ubus)",
-            trailing = if (state.dhcpLeases.isNotEmpty()) {
-                {
-                    Text(
-                        text = "${state.dhcpLeases.size} clients",
-                        style = tabularStyle(MaterialTheme.typography.labelSmall),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            text = "DHCP Leases",
+            trailing = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state.dhcpLeases.isNotEmpty()) {
+                        Text(
+                            text = "${state.dhcpLeases.size} clients",
+                            style = tabularStyle(MaterialTheme.typography.labelSmall),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.config.openWrtUbusUrl.isNotBlank() && state.secrets.openWrtPassword.isNotBlank()) {
+                        OpsQuietButton(
+                            text = "Edit DHCP",
+                            icon = Icons.Rounded.Edit,
+                            color = MaterialTheme.colorScheme.primary,
+                            onClick = {
+                                vm.setOpenWrtSection(OpenWrtSection.DHCP)
+                                vm.setNetworkViewMode(NetworkViewMode.OPENWRT)
+                            },
+                        )
+                    }
                 }
-            } else null,
+            },
         )
 
         OpsPanel(loading = state.dhcpLoading) {
@@ -223,7 +245,7 @@ fun NetworkTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "OpenWrt ubus URL or password is not set in Settings.",
+                        text = "Add your OpenWrt ubus URL and password in Settings > OpenWrt & SSH.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -262,14 +284,17 @@ fun NetworkTab(
                         } else {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                         }
+                        val existingStatic = state.openWrtStaticLeases.firstOrNull {
+                            it.mac.equals(lease.macAddress, ignoreCase = true)
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = lease.hostname,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -291,6 +316,30 @@ fun NetworkTab(
                                 color = if (lease.expiresSeconds == null || lease.expiresSeconds > 0L) sem.ok
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            OpsQuietButton(
+                                text = if (existingStatic != null) "Edit" else "Pin",
+                                icon = if (existingStatic != null) Icons.Rounded.Edit else Icons.Rounded.PushPin,
+                                color = MaterialTheme.colorScheme.primary,
+                                enabled = state.openWrtBusySection == null,
+                                onClick = {
+                                    pinningLease = if (existingStatic != null) {
+                                        StaticLeaseDraft(
+                                            sectionName = existingStatic.sectionName,
+                                            name = existingStatic.name,
+                                            mac = existingStatic.mac,
+                                            ip = existingStatic.ip,
+                                            leaseTime = existingStatic.leaseTime,
+                                            extraMacs = existingStatic.extraMacs,
+                                        )
+                                    } else {
+                                        StaticLeaseDraft(
+                                            name = lease.hostname.takeUnless { it == "(no hostname)" }.orEmpty(),
+                                            mac = lease.macAddress,
+                                            ip = lease.ipAddress,
+                                        )
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -298,7 +347,7 @@ fun NetworkTab(
         }
 
         if (shortcuts.isNotEmpty()) {
-            SectionLabel("Direct Web UIs")
+            SectionLabel("Direct web UIs")
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -321,6 +370,19 @@ fun NetworkTab(
                 }
             }
         }
+    }
+
+    pinningLease?.let { draft ->
+        StaticLeaseEditSheet(
+            draft = draft,
+            onDismiss = { pinningLease = null },
+            onSave = { name, mac, ip, leaseTime ->
+                val section = draft.sectionName
+                val extras = draft.extraMacs
+                pinningLease = null
+                vm.requestSaveStaticLease(section, name, mac, ip, leaseTime, extras)
+            },
+        )
     }
 }
 
@@ -406,111 +468,106 @@ private fun DnsControlPanel(
                 metrics.isNotEmpty() -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Bottom,
                     ) {
-                        Column {
-                            Text(
-                                text = HomelabFormat.formatPercent(blockedPercent ?: 0.0),
-                                style = tabularStyle(MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp)),
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "queries blocked",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            metrics.forEach { (label, value) ->
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        text = value,
-                                        style = tabularStyle(MaterialTheme.typography.bodySmall),
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            text = HomelabFormat.formatPercent(blockedPercent ?: 0.0),
+                            style = tabularStyle(MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp)),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "queries blocked",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
                     }
                     OpsMeterBar(
                         fraction = ((blockedPercent ?: 0.0) / 100.0).toFloat(),
                         color = if (blockingEnabled == true) MaterialTheme.colorScheme.primary else sem.warning,
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            if (blockingEnabled == true) {
-                                OpsOutlinedButton(
-                                    text = "Pause 5m",
-                                    icon = Icons.Rounded.Pause,
-                                    enabled = !isBusy,
-                                    onClick = onPause5m,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        metrics.forEach { (label, value) ->
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
                                 )
-                                OpsQuietButton(
-                                    text = "Disable",
-                                    color = MaterialTheme.colorScheme.error,
-                                    enabled = !isBusy,
-                                    onClick = onDisable,
-                                )
-                            } else {
-                                OpsPrimaryButton(
-                                    text = "Enable",
-                                    icon = Icons.Rounded.PlayArrow,
-                                    enabled = !isBusy,
-                                    onClick = onEnable,
+                                Text(
+                                    text = value,
+                                    style = tabularStyle(MaterialTheme.typography.bodySmall),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.Center,
-                        ) {
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        if (blockingEnabled == true) {
                             OpsOutlinedButton(
-                                text = updateLabel,
-                                icon = Icons.Rounded.Sync,
+                                text = "Pause 5m",
+                                icon = Icons.Rounded.Pause,
                                 enabled = !isBusy,
-                                onClick = onUpdateLists,
+                                onClick = onPause5m,
                             )
-                            OpsOutlinedButton(
-                                text = "Clear cache",
-                                icon = Icons.Rounded.CleaningServices,
-                                enabled = !isBusy,
-                                onClick = onClearCache,
-                            )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.Center,
-                        ) {
                             OpsQuietButton(
-                                text = clearLogLabel,
-                                icon = Icons.Rounded.DeleteSweep,
+                                text = "Disable",
                                 color = MaterialTheme.colorScheme.error,
                                 enabled = !isBusy,
-                                onClick = onClearLogs,
+                                onClick = onDisable,
                             )
-                            if (onResetStats != null) {
-                                OpsQuietButton(
-                                    text = "Reset stats",
-                                    icon = Icons.Rounded.RestartAlt,
-                                    color = MaterialTheme.colorScheme.error,
-                                    enabled = !isBusy,
-                                    onClick = onResetStats,
-                                )
-                            }
+                        } else {
+                            OpsPrimaryButton(
+                                text = "Enable",
+                                icon = Icons.Rounded.PlayArrow,
+                                enabled = !isBusy,
+                                onClick = onEnable,
+                            )
+                        }
+                        OpsOutlinedButton(
+                            text = updateLabel,
+                            icon = Icons.Rounded.Sync,
+                            enabled = !isBusy,
+                            onClick = onUpdateLists,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        OpsQuietButton(
+                            text = "Clear cache",
+                            icon = Icons.Rounded.CleaningServices,
+                            enabled = !isBusy,
+                            onClick = onClearCache,
+                        )
+                        OpsQuietButton(
+                            text = clearLogLabel,
+                            icon = Icons.Rounded.DeleteSweep,
+                            color = MaterialTheme.colorScheme.error,
+                            enabled = !isBusy,
+                            onClick = onClearLogs,
+                        )
+                        if (onResetStats != null) {
+                            OpsQuietButton(
+                                text = "Reset stats",
+                                icon = Icons.Rounded.RestartAlt,
+                                color = MaterialTheme.colorScheme.error,
+                                enabled = !isBusy,
+                                onClick = onResetStats,
+                            )
                         }
                     }
                 }

@@ -64,7 +64,7 @@ internal fun ConfirmDialog(
             DialogSpec(
                 "Update ${c.name}?",
                 notes.joinToString("\n\n"),
-                "Pull & Recreate",
+                "Pull & recreate",
                 c.criticality != CriticalityKind.NONE,
             )
         }
@@ -94,7 +94,7 @@ internal fun ConfirmDialog(
             DialogSpec(
                 "Update stack ${s.name}?",
                 notes.joinToString("\n\n"),
-                "Pull & Update",
+                "Pull & update",
                 s.criticality != CriticalityKind.NONE,
             )
         }
@@ -118,7 +118,7 @@ internal fun ConfirmDialog(
         )
         PendingConfirm.RestartPiholeDns -> DialogSpec(
             "Clear Pi-hole v6 cache?",
-            "Pi-hole v6 has no separate cache flush endpoint. This runs POST /api/action/restartdns to reload FTL and empty RAM DNS cache. Resolution may drop briefly.",
+            "Reloads FTL to flush the RAM DNS cache. DNS may pause briefly.",
             "Clear cache",
             true,
         )
@@ -165,6 +165,26 @@ internal fun ConfirmDialog(
                 !pending.enabled,
             )
         }
+        is PendingConfirm.SaveStaticLease -> {
+            val verb = if (pending.sectionName.isNullOrBlank()) "Add" else "Update"
+            val hostLabel = pending.name.trim().ifBlank { "(unnamed)" }
+            val leaseLabel = pending.leaseTime.trim().ifBlank { "default" }
+            DialogSpec(
+                "$verb static lease?",
+                "Hostname: $hostLabel\nIP: ${pending.ip}\nMAC: ${pending.mac.uppercase()}\nLease time: $leaseLabel\n\nUses uci.apply with a 30s automatic rollback guard.",
+                verb,
+                false,
+            )
+        }
+        is PendingConfirm.DeleteStaticLease -> {
+            val label = pending.lease.name.ifBlank { pending.lease.ip.ifBlank { pending.lease.mac } }
+            DialogSpec(
+                "Delete static lease $label?",
+                "Removes ${pending.lease.ip} (${pending.lease.mac}) from /etc/config/dhcp.\n\nUses uci.apply with a 30s automatic rollback guard.",
+                "Delete",
+                true,
+            )
+        }
         is PendingConfirm.SaveSqmQueue -> {
             val stateWord = if (pending.enabled) "Enabled" else "Disabled"
             DialogSpec(
@@ -178,7 +198,7 @@ internal fun ConfirmDialog(
             val action = if (pending.enabled) "Enable" else "Disable"
             val isCriticalRule = !pending.enabled && isCriticalFirewallRule(pending.label)
             val warning = if (isCriticalRule) {
-                "\n\nWarning: this looks like a critical access rule (SSH, DHCP, DNS, or LAN). Confirm only if you understand the impact."
+                "\n\nWarning: this rule affects SSH, DHCP, DNS, or LAN access. Disabling it can lock you out."
             } else ""
             DialogSpec(
                 "$action ${pending.kind}?",
@@ -192,7 +212,7 @@ internal fun ConfirmDialog(
             val isLan = name.equals("lan", ignoreCase = true)
             val note = when {
                 isLan && pending.action == InterfacePowerAction.STOP ->
-                    "CRITICAL: stopping lan cuts LAN access to OpenWrt and this app until re-enabled from another VLAN or console."
+                    "Stopping lan cuts LAN access to OpenWrt and this app until re-enabled from another VLAN or console."
                 isLan && pending.action == InterfacePowerAction.RESTART ->
                     "Warning: restarting lan over LAN can drop the connection before the start call completes. Prefer SSH if unsure."
                 name.equals("wan", ignoreCase = true) ->
@@ -213,7 +233,11 @@ internal fun ConfirmDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(16.dp),
         title = { Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
-        text = { Text(body, style = MaterialTheme.typography.bodyMedium) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(body, style = MaterialTheme.typography.bodyMedium)
+            }
+        },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
@@ -385,7 +409,7 @@ internal fun SshHostKeyTrustDialog(
                 },
                 confirmButton = {
                     Button(onClick = onTrust, shape = RoundedCornerShape(10.dp)) {
-                        Text("Trust & Save")
+                        Text("Trust & save")
                     }
                 },
             )

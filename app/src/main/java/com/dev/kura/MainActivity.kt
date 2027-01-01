@@ -16,6 +16,7 @@ import com.dev.kura.data.model.ThemePreference
 import com.dev.kura.data.network.SshKeepAliveService
 import com.dev.kura.ui.AppLockHelper
 import com.dev.kura.ui.AppLockOverlay
+import com.dev.kura.ui.GitHubGateScreen
 import com.dev.kura.ui.HomelabRoot
 import com.dev.kura.ui.HomelabViewModel
 import com.dev.kura.ui.theme.HomelabTheme
@@ -48,13 +49,17 @@ class MainActivity : FragmentActivity() {
                 darkTheme = darkTheme,
                 dynamicColor = state.dynamicColor,
             ) {
-                if (state.isAppLocked) {
-                    AppLockOverlay(
+                when {
+                    !state.ownerVerified -> GitHubGateScreen(
+                        busy = state.ownerVerifyBusy,
+                        errorMessage = state.ownerVerifyError,
+                        onVerify = vm::verifyOwnerToken,
+                    )
+                    state.isAppLocked -> AppLockOverlay(
                         errorMessage = state.appLockError,
                         onUnlock = ::promptUnlock,
                     )
-                } else {
-                    HomelabRoot(state = state, vm = vm)
+                    else -> HomelabRoot(state = state, vm = vm)
                 }
             }
         }
@@ -63,11 +68,12 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         vm.onAppForeground(AppLockHelper.elapsedRealtimeMs())
-        if (vm.uiState.value.isAppLocked && !autoPromptedForLock && !AppLockHelper.isAuthInFlight) {
+        if (vm.uiState.value.ownerVerified && vm.uiState.value.isAppLocked && !autoPromptedForLock && !AppLockHelper.isAuthInFlight) {
             autoPromptedForLock = true
             // Post until the decor view attaches so cold-start BiometricPrompt always has a focused window.
             window.decorView.post {
                 if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                    vm.uiState.value.ownerVerified &&
                     vm.uiState.value.isAppLocked &&
                     !AppLockHelper.isAuthInFlight
                 ) {
