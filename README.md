@@ -1,4 +1,4 @@
-# Hearth (`com.dev.kura`)
+# Hearth (`com.dev.hearth`)
 
 Personal Android app (Kotlin + Jetpack Compose Material 3, minimalist homeserver icon) for monitoring and managing a home network directly over LAN/Tailscale without an extra backend server.
 
@@ -11,7 +11,7 @@ Personal Android app (Kotlin + Jetpack Compose Material 3, minimalist homeserver
 
 ## Security & Limits
 - Plaintext `http://` is restricted in `LabHttp` to private/local hosts (RFC1918, loopback, link-local, Tailscale `100.64.0.0/10`, IPv6 ULA, or `.lan`/`.home.arpa`/`.local`/`.ts.net`). Public hosts require `https://`.
-- First-run **GitHub owner gate** (`GitHubAccessGate`) checks a user-supplied fine-grained PAT against `https://api.github.com/user` (`id == 48650357`, `followRedirects = false`) before opening Setup Wizard or the main UI; the token is discarded immediately and never written to disk. (Client-side gates cannot stop someone from decompiling and patching a public APK, and no homelab secrets are bundled in the APK.)
+- First-run **GitHub owner gate** (`GitHubAccessGate`) checks a user-supplied fine-grained PAT against `https://api.github.com/user` (`id == 48650357`, `followRedirects = false`) before opening Setup Wizard or the main UI; the token is discarded immediately and never written to disk. (Client-side gates cannot stop someone from decompiling and patching a public APK, and no server secrets are bundled in the APK.)
 - Sensitive headers (`Authorization`, `X-API-Key`, `X-FTL-SID`, `X-FTL-CSRF`, `Cookie`) are stripped automatically on cross-origin redirects.
 - `RG-ES208GC` exposes no official SNMP or local API, so it supports TCP reachability and Custom Tabs only.
 - The built-in terminal is designed for line-oriented and interactive prompts (`armbian-upgrade`, `apt`, `docker`); full-screen ncurses apps (`htop`, `vim`, `armbian-config`) are better run in an external SSH client.

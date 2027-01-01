@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="sharedpref" path="kura_prefs.xml" />
-        <exclude domain="sharedpref" path="kura_vault.xml" />
+        <exclude domain="sharedpref" path="hearth_prefs.xml" />
+        <exclude domain="sharedpref" path="hearth_vault.xml" />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="sharedpref" path="kura_prefs.xml" />
-        <exclude domain="sharedpref" path="kura_vault.xml" />
+        <exclude domain="sharedpref" path="hearth_prefs.xml" />
+        <exclude domain="sharedpref" path="hearth_vault.xml" />
     </device-transfer>
 </data-extraction-rules>

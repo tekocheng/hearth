@@ -32,7 +32,7 @@ if (isReleaseTaskRequested && !allEnvSigning && !hasLocalSigning) {
 }
 
 android {
-    namespace = "com.dev.kura"
+    namespace = "com.dev.hearth"
     compileSdk = 37
 
     val baseVersion = "1.0.0"
@@ -40,7 +40,7 @@ android {
     val overrideVersionCode = System.getenv("APP_VERSION_CODE")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 
     defaultConfig {
-        applicationId = "com.dev.kura"
+        applicationId = "com.dev.hearth"
         minSdk = 26
         targetSdk = 35
         versionCode = overrideVersionCode ?: 3
