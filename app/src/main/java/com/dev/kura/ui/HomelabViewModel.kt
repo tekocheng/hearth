@@ -1,0 +1,1353 @@
+package com.dev.kura.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.dev.kura.data.model.DeviceEndpointConfig
+import com.dev.kura.data.model.DeviceKind
+import com.dev.kura.data.model.DiscoveryCandidate
+import com.dev.kura.data.model.DiscoveryTarget
+import com.dev.kura.data.model.DockerContainerItem
+import com.dev.kura.data.model.DockerStackItem
+import com.dev.kura.data.model.HomelabSecrets
+import com.dev.kura.data.model.ImageUpdateInfo
+import com.dev.kura.data.model.ImageUpdateStatus
+import com.dev.kura.data.model.NetworkHint
+import com.dev.kura.data.model.OpenWrtDhcpPool
+import com.dev.kura.data.model.OpenWrtSqmQueue
+import com.dev.kura.data.model.SshProfile
+import com.dev.kura.data.model.ThemePreference
+import com.dev.kura.data.network.AdGuardClient
+import com.dev.kura.data.network.ArmbianSshClient
+import com.dev.kura.data.network.ContainerPowerAction
+import com.dev.kura.data.network.GlancesClient
+import com.dev.kura.data.network.HostKeyTrustRequiredException
+import com.dev.kura.data.network.LabHttp
+import com.dev.kura.data.network.LanScanner
+import com.dev.kura.data.network.OpenWrtUbusClient
+import com.dev.kura.data.network.PiholeV6Client
+import com.dev.kura.data.network.PortainerClient
+import com.dev.kura.data.network.ReachabilityChecker
+import com.dev.kura.data.network.RegistryUpdateChecker
+import com.dev.kura.data.network.SshHostKeyCheck
+import com.dev.kura.data.network.SshSessionHub
+import com.dev.kura.data.storage.HomelabStore
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.cancellation.CancellationException
+
+class HomelabViewModel(app: Application) : AndroidViewModel(app) {
+    private val store = HomelabStore(app)
+    private val portainer = PortainerClient()
+    private val glancesClient = GlancesClient()
+    private val pihole = PiholeV6Client()
+    private val adGuard = AdGuardClient()
+    private val openWrt = OpenWrtUbusClient()
+    private val sshClient = ArmbianSshClient()
+    private var pendingSshTestKey: String? = null
+    private var pendingSshTestArgs: Pair<DeviceEndpointConfig, HomelabSecrets>? = null
+    private var scanJob: Job? = null
+    private var deployingPollJob: Job? = null
+    private var deployingPollCount: Int = 0
+
+    private val _uiState = MutableStateFlow(
+        HomelabUiState(
+            config = store.getConfig(),
+            secrets = store.getSecrets(),
+            sshKnownHosts = store.getKnownHosts(),
+            sshHistory = store.getSshHistory(),
+            sshTerminal = SshSessionHub.state.value.copy(output = ""),
+            themePreference = store.getThemePreference(),
+            dynamicColor = store.isDynamicColorEnabled(),
+        ),
+    )
+    val uiState: StateFlow<HomelabUiState> = _uiState.asStateFlow()
+
+    private val openWrtActions = OpenWrtActions(
+        openWrt = openWrt,
+        uiState = _uiState,
+        scope = viewModelScope,
+        postNotice = ::postNotice,
+    )
+
+    init {
+        SshSessionHub.bindContext(app)
+        viewModelScope.launch {
+            // Strip high-frequency PTY output so streaming bytes only recompose TerminalTab.
+            SshSessionHub.state.collect { ssh ->
+                val slim = ssh.copy(output = "")
+                _uiState.update { cur ->
+                    if (cur.sshTerminal == slim) cur else cur.copy(sshTerminal = slim)
+                }
+            }
+        }
+        refreshAll()
+    }
+
+    fun selectTab(index: Int) {
+        if (index in 0..4) {
+            _uiState.update { it.copy(selectedTab = index) }
+        }
+    }
+
+    fun clearNotice() {
+        _uiState.update { it.copy(noticeMessage = null) }
+    }
+
+    fun postNotice(message: String) {
+        _uiState.update { it.copy(noticeMessage = message) }
+    }
+
+    fun setThemePreference(mode: ThemePreference) {
+        store.setThemePreference(mode)
+        _uiState.update { it.copy(themePreference = mode) }
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        store.setDynamicColorEnabled(enabled)
+        _uiState.update { it.copy(dynamicColor = enabled) }
+    }
+
+    fun setDockerViewMode(mode: DockerViewMode) {
+        _uiState.update { it.copy(dockerViewMode = mode) }
+    }
+
+    fun setDockerQuery(query: String) {
+        _uiState.update { it.copy(dockerQuery = query) }
+    }
+
+    fun setDockerFilter(filter: DockerFilter) {
+        _uiState.update { it.copy(dockerFilter = filter) }
+    }
+
+    fun setDhcpQuery(query: String) {
+        _uiState.update { it.copy(dhcpQuery = query) }
+    }
+
+    fun setNetworkViewMode(mode: NetworkViewMode) {
+        _uiState.update { it.copy(networkViewMode = mode) }
+        if (mode == NetworkViewMode.OPENWRT && _uiState.value.openWrtBoard == null) {
+            refreshOpenWrtOverview()
+        }
+    }
+
+    fun selectSshProfile(profile: SshProfile) {
+        _uiState.update { it.copy(activeSshProfile = profile) }
+    }
+
+    fun selectPortainerEndpoint(endpointId: Int) {
+        deployingPollJob?.cancel()
+        deployingPollJob = null
+        deployingPollCount = 0
+        val cfg = _uiState.value.config.copy(portainerEndpointId = endpointId)
+        store.saveConfig(cfg)
+        _uiState.update {
+            it.copy(
+                config = cfg,
+                activeEndpointId = endpointId,
+                stacks = emptyList(),
+                containers = emptyList(),
+                imageUpdates = emptyMap(),
+                diskSummary = null,
+                stacksError = null,
+                dockerError = null,
+                updateCheckStatus = "",
+            )
+        }
+        refreshDocker()
+    }
+
+    fun saveSettings(config: DeviceEndpointConfig, secrets: HomelabSecrets) {
+        val prevPiholeUrl = _uiState.value.config.piholeUrl
+        store.saveConfig(config)
+        val vaultOk = store.saveSecrets(secrets)
+        openWrt.clearSession()
+        // Bump generation synchronously before launching DELETE so overlapping refreshes cannot restore a stale sid.
+        val prevPiholeSession = pihole.invalidateSessionSync()
+        if (prevPiholeSession != null && prevPiholeUrl.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching { pihole.deleteRawSession(prevPiholeUrl, prevPiholeSession.first, prevPiholeSession.second) }
+            }
+        }
+        _uiState.update {
+            it.copy(
+                config = config,
+                secrets = secrets,
+                activeEndpointId = config.portainerEndpointId,
+                testResults = emptyMap(),
+                noticeMessage = if (vaultOk) {
+                    "Settings saved. Secrets encrypted in Android Keystore."
+                } else {
+                    "URLs saved, but encrypting secrets in Android Keystore failed."
+                },
+            )
+        }
+        refreshAll()
+    }
+
+    fun refreshAll() {
+        refreshReachability()
+        refreshGlances()
+        refreshDocker()
+        refreshPihole()
+        refreshAdGuard()
+        refreshDhcp()
+        refreshOpenWrtOverview()
+    }
+
+    fun refreshGlances() {
+        val url = _uiState.value.config.glancesUrl
+        if (url.isBlank()) {
+            _uiState.update { it.copy(glances = null, glancesLoading = false, glancesError = null) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(glancesLoading = true, glancesError = null) }
+            try {
+                val summary = glancesClient.fetchSummary(url)
+                _uiState.update { it.copy(glances = summary, glancesLoading = false, glancesError = null) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        glancesLoading = false,
+                        glancesError = err.message ?: "Failed to reach Glances.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun checkImageUpdates() {
+        val state = _uiState.value
+        val epId = state.activeEndpointId ?: return
+        if (state.checkingUpdates) return
+        val targets = state.containers
+        if (targets.isEmpty()) {
+            postNotice("No containers available to check.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    checkingUpdates = true,
+                    updateCheckStatus = "Checking 0/${targets.size} images...",
+                )
+            }
+            val sem = Semaphore(4)
+            val doneCount = AtomicInteger(0)
+            val availCount = AtomicInteger(0)
+            coroutineScope {
+                targets.map { container ->
+                    async {
+                        val info = sem.withPermit {
+                            LabHttp.runSuspendCatching {
+                                val digests = portainer.fetchImageRepoDigests(
+                                    state.config.portainerUrl,
+                                    state.secrets.portainerApiKey,
+                                    epId,
+                                    container.id,
+                                )
+                                RegistryUpdateChecker.checkImageUpdate(container.image, digests)
+                            }.getOrElse { err ->
+                                ImageUpdateInfo(
+                                    status = ImageUpdateStatus.ERROR,
+                                    message = err.message ?: "Update check failed",
+                                )
+                            }
+                        }
+                        if (info.status == ImageUpdateStatus.UPDATE_AVAILABLE) {
+                            availCount.incrementAndGet()
+                        }
+                        val n = doneCount.incrementAndGet()
+                        _uiState.update {
+                            it.copy(
+                                imageUpdates = it.imageUpdates + (container.id to info),
+                                updateCheckStatus = "Checking $n/${targets.size} images...",
+                            )
+                        }
+                    }
+                }.awaitAll()
+            }
+            val avail = availCount.get()
+            _uiState.update {
+                it.copy(
+                    checkingUpdates = false,
+                    updateCheckStatus = if (avail > 0) {
+                        "$avail container(s) have a newer image."
+                    } else {
+                        "All checked images are up to date."
+                    },
+                )
+            }
+        }
+    }
+
+    fun refreshCurrentTab() {
+        when (_uiState.value.selectedTab) {
+            0 -> refreshAll()
+            1 -> refreshDocker()
+            2 -> {
+                refreshPihole()
+                refreshAdGuard()
+                refreshDhcp()
+                refreshOpenWrtOverview()
+            }
+            else -> Unit
+        }
+    }
+
+    fun refreshReachability() {
+        val cfg = _uiState.value.config
+        viewModelScope.launch {
+            _uiState.update { it.copy(reachabilityLoading = true) }
+            val results = coroutineScope {
+                listOf(
+                    async { ReachabilityChecker.check(DeviceKind.ONT, cfg.ontUrl) },
+                    async { ReachabilityChecker.check(DeviceKind.SWITCH, cfg.switchUrl) },
+                    async { ReachabilityChecker.check(DeviceKind.OPENWRT, cfg.openWrtWebUrl.ifBlank { cfg.openWrtUbusUrl }) },
+                    async { ReachabilityChecker.check(DeviceKind.ARMBIAN, cfg.armbianWebUrl.ifBlank { cfg.glancesUrl.ifBlank { cfg.portainerUrl } }) },
+                ).awaitAll()
+            }
+            _uiState.update { it.copy(devices = results, reachabilityLoading = false) }
+        }
+    }
+
+    fun refreshDocker() {
+        val cfg = _uiState.value.config
+        val sec = _uiState.value.secrets
+        if (cfg.portainerUrl.isBlank() || sec.portainerApiKey.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    endpoints = emptyList(),
+                    stacks = emptyList(),
+                    stacksError = null,
+                    containers = emptyList(),
+                    dockerLoading = false,
+                    dockerError = null,
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(dockerLoading = true, dockerError = null, stacksError = null) }
+            try {
+                val eps = portainer.fetchEndpoints(cfg.portainerUrl, sec.portainerApiKey)
+                if (eps.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            endpoints = emptyList(),
+                            activeEndpointId = null,
+                            stacks = emptyList(),
+                            containers = emptyList(),
+                            dockerLoading = false,
+                            dockerError = "Portainer has no endpoints/environments.",
+                        )
+                    }
+                    return@launch
+                }
+                val chosenId = cfg.portainerEndpointId?.takeIf { id -> eps.any { it.id == id } }
+                    ?: _uiState.value.activeEndpointId?.takeIf { id -> eps.any { it.id == id } }
+                    ?: eps.first().id
+                val (list, stackRes, dfRes) = coroutineScope {
+                    val cJob = async { portainer.listContainers(cfg.portainerUrl, sec.portainerApiKey, chosenId) }
+                    val sJob = async { LabHttp.runSuspendCatching { portainer.listStacks(cfg.portainerUrl, sec.portainerApiKey, chosenId) } }
+                    val dJob = async { LabHttp.runSuspendCatching { portainer.fetchDiskUsage(cfg.portainerUrl, sec.portainerApiKey, chosenId) } }
+                    Triple(cJob.await(), sJob.await(), dJob.await())
+                }
+                val freshStacks = stackRes.getOrDefault(emptyList())
+                _uiState.update {
+                    it.copy(
+                        endpoints = eps,
+                        activeEndpointId = chosenId,
+                        containers = list,
+                        diskSummary = dfRes.getOrNull(),
+                        imageUpdates = it.imageUpdates.filterKeys { id -> list.any { c -> c.id == id } },
+                        stacks = freshStacks,
+                        stacksError = stackRes.exceptionOrNull()?.message,
+                        dockerLoading = false,
+                        dockerError = null,
+                    )
+                }
+                scheduleDeployingPollIfNeeded(freshStacks)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        dockerLoading = false,
+                        dockerError = err.message ?: "Failed to reach Portainer.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshPihole() {
+        val cfg = _uiState.value.config
+        val sec = _uiState.value.secrets
+        if (cfg.piholeUrl.isBlank()) {
+            _uiState.update { it.copy(pihole = null, piholeLoading = false, piholeError = null) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(piholeLoading = true, piholeError = null) }
+            try {
+                val summary = pihole.fetchSummary(cfg.piholeUrl, sec.piholePassword)
+                _uiState.update { it.copy(pihole = summary, piholeLoading = false, piholeError = null) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        piholeLoading = false,
+                        piholeError = err.message ?: "Failed to reach Pi-hole v6.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshAdGuard() {
+        val cfg = _uiState.value.config
+        val sec = _uiState.value.secrets
+        if (cfg.adGuardUrl.isBlank()) {
+            _uiState.update { it.copy(adGuard = null, adGuardLoading = false, adGuardError = null) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(adGuardLoading = true, adGuardError = null) }
+            try {
+                val summary = adGuard.fetchSummary(cfg.adGuardUrl, cfg.adGuardUsername, sec.adGuardPassword)
+                _uiState.update { it.copy(adGuard = summary, adGuardLoading = false, adGuardError = null) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        adGuardLoading = false,
+                        adGuardError = err.message ?: "Failed to reach AdGuard Home.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshDhcp() {
+        val cfg = _uiState.value.config
+        val sec = _uiState.value.secrets
+        if (cfg.openWrtUbusUrl.isBlank() || sec.openWrtPassword.isBlank()) {
+            _uiState.update { it.copy(dhcpLeases = emptyList(), dhcpLoading = false, dhcpError = null) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(dhcpLoading = true, dhcpError = null) }
+            try {
+                val leases = openWrt.fetchDhcpLeases(cfg.openWrtUbusUrl, cfg.openWrtUsername, sec.openWrtPassword)
+                _uiState.update { it.copy(dhcpLeases = leases, dhcpLoading = false, dhcpError = null) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        dhcpLoading = false,
+                        dhcpError = err.message ?: "Failed to load DHCP leases from OpenWrt.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshOpenWrtOverview() {
+        openWrtActions.refreshOverview()
+    }
+
+    fun requestSaveDhcpPool(
+        pool: OpenWrtDhcpPool,
+        enabled: Boolean,
+        start: Int,
+        limit: Int,
+        leaseTime: String,
+        customDnsRaw: String,
+    ) {
+        if (_uiState.value.openWrtBusySection != null) return
+        _uiState.update {
+            it.copy(
+                pendingConfirm = PendingConfirm.SaveDhcpPool(
+                    pool = pool,
+                    enabled = enabled,
+                    start = start,
+                    limit = limit,
+                    leaseTime = leaseTime,
+                    customDnsRaw = customDnsRaw,
+                ),
+            )
+        }
+    }
+
+    fun requestSaveSqmQueue(
+        queue: OpenWrtSqmQueue,
+        enabled: Boolean,
+        downloadKbps: Int,
+        uploadKbps: Int,
+    ) {
+        if (_uiState.value.openWrtBusySection != null) return
+        _uiState.update {
+            it.copy(pendingConfirm = PendingConfirm.SaveSqmQueue(queue, enabled, downloadKbps, uploadKbps))
+        }
+    }
+
+    fun requestToggleFirewallEntry(
+        sectionName: String,
+        label: String,
+        kind: String,
+        enabled: Boolean,
+    ) {
+        if (_uiState.value.openWrtBusySection != null) return
+        _uiState.update {
+            it.copy(pendingConfirm = PendingConfirm.ToggleFirewallEntry(sectionName, label, kind, enabled))
+        }
+    }
+
+    fun requestInterfaceAction(interfaceName: String, action: InterfacePowerAction) {
+        if (_uiState.value.openWrtBusySection != null) return
+        _uiState.update {
+            it.copy(pendingConfirm = PendingConfirm.InterfaceAction(interfaceName, action))
+        }
+    }
+
+    fun requestContainerAction(container: DockerContainerItem, action: ContainerPowerAction) {
+        if (action == ContainerPowerAction.START) {
+            executeContainerAction(container, action)
+        } else {
+            _uiState.update { it.copy(pendingConfirm = PendingConfirm.ContainerAction(container, action)) }
+        }
+    }
+
+    fun requestContainerUpdate(container: DockerContainerItem) {
+        if (container.criticality.blocksSelfUpdate) {
+            postNotice("Portainer container cannot recreate itself from inside this app.")
+            return
+        }
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.UpdateContainer(container)) }
+    }
+
+    fun requestStackAction(stack: DockerStackItem, action: ContainerPowerAction) {
+        if (stack.id in _uiState.value.busyStackIds || stack.statusCode == STACK_STATUS_DEPLOYING) {
+            return
+        }
+        if (action == ContainerPowerAction.STOP && stack.criticality.blocksSelfUpdate) {
+            postNotice("Portainer stack cannot be stopped from inside this app.")
+            return
+        }
+        if (action == ContainerPowerAction.START) {
+            executeStackAction(stack, action)
+        } else {
+            _uiState.update { it.copy(pendingConfirm = PendingConfirm.StackAction(stack, action)) }
+        }
+    }
+
+    fun requestStackUpdate(stack: DockerStackItem) {
+        if (stack.criticality.blocksSelfUpdate) {
+            postNotice("Portainer stack cannot update itself from inside this app.")
+            return
+        }
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.UpdateStack(stack)) }
+    }
+
+    fun requestPruneImages() {
+        if (_uiState.value.pruningImages) return
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.PruneDanglingImages) }
+    }
+
+    fun requestPiholeEnable() {
+        togglePihole(enabled = true, timerSeconds = null)
+    }
+
+    fun requestPiholeDisable(timerSeconds: Int?) {
+        if (timerSeconds != null) {
+            togglePihole(enabled = false, timerSeconds = timerSeconds)
+        } else {
+            _uiState.update { it.copy(pendingConfirm = PendingConfirm.DisablePihole(null)) }
+        }
+    }
+
+    fun requestAdGuardEnable() {
+        toggleAdGuard(enabled = true, durationMs = null)
+    }
+
+    fun requestAdGuardDisable(durationMs: Long?) {
+        if (durationMs != null) {
+            toggleAdGuard(enabled = false, durationMs = durationMs)
+        } else {
+            _uiState.update { it.copy(pendingConfirm = PendingConfirm.DisableAdGuard(null)) }
+        }
+    }
+
+    fun requestPiholeGravityUpdate() {
+        runDnsAction(
+            isPihole = true,
+            busyLabel = "Updating gravity...",
+            startNotice = "Starting Pi-hole v6 gravity update...",
+            fallbackError = "Failed to update Pi-hole v6 gravity.",
+        ) { state ->
+            pihole.updateGravity(state.config.piholeUrl, state.secrets.piholePassword)
+            "Pi-hole v6: gravity updated."
+        }
+    }
+
+    fun requestPiholeFlushLogs() {
+        if (_uiState.value.piholeBusyAction != null) return
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.FlushPiholeLogs) }
+    }
+
+    fun requestPiholeClearCache() {
+        if (_uiState.value.piholeBusyAction != null) return
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.RestartPiholeDns) }
+    }
+
+    fun requestAdGuardFilterUpdate() {
+        runDnsAction(
+            isPihole = false,
+            busyLabel = "Updating filters...",
+            startNotice = "Refreshing AdGuard Home filter lists...",
+            fallbackError = "Failed to update AdGuard Home filters.",
+        ) { state ->
+            val updated = adGuard.refreshFilters(
+                state.config.adGuardUrl,
+                state.config.adGuardUsername,
+                state.secrets.adGuardPassword,
+                whitelist = false,
+            )
+            if (updated != null) "AdGuard Home: $updated filter rules refreshed."
+            else "AdGuard Home: filter lists refreshed."
+        }
+    }
+
+    fun requestAdGuardClearLogs() {
+        if (_uiState.value.adGuardBusyAction != null) return
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.ClearAdGuardLogs) }
+    }
+
+    fun requestAdGuardClearCache() {
+        if (_uiState.value.adGuardBusyAction != null) return
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.ClearAdGuardCache) }
+    }
+
+    fun requestAdGuardResetStats() {
+        if (_uiState.value.adGuardBusyAction != null) return
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.ResetAdGuardStats) }
+    }
+
+    fun dismissConfirm() {
+        _uiState.update { it.copy(pendingConfirm = null) }
+    }
+
+    fun confirmPendingAction() {
+        val pending = _uiState.value.pendingConfirm ?: return
+        _uiState.update { it.copy(pendingConfirm = null) }
+        when (pending) {
+            is PendingConfirm.ContainerAction -> executeContainerAction(pending.container, pending.action)
+            is PendingConfirm.UpdateContainer -> executeContainerUpdate(pending.container)
+            is PendingConfirm.StackAction -> executeStackAction(pending.stack, pending.action)
+            is PendingConfirm.UpdateStack -> executeStackUpdate(pending.stack)
+            PendingConfirm.PruneDanglingImages -> executePruneImages()
+            is PendingConfirm.DisablePihole -> togglePihole(enabled = false, timerSeconds = pending.timerSeconds)
+            PendingConfirm.FlushPiholeLogs -> runDnsAction(
+                isPihole = true,
+                busyLabel = "Clearing logs...",
+                fallbackError = "Failed to clear Pi-hole v6 logs.",
+            ) { s ->
+                pihole.flushLogs(s.config.piholeUrl, s.secrets.piholePassword)
+                "Pi-hole v6: query logs and 24h stats cleared."
+            }
+            PendingConfirm.RestartPiholeDns -> runDnsAction(
+                isPihole = true,
+                busyLabel = "Clearing cache...",
+                fallbackError = "Failed to clear Pi-hole v6 cache.",
+            ) { s ->
+                pihole.restartDns(s.config.piholeUrl, s.secrets.piholePassword)
+                "Pi-hole v6: resolver reloaded and DNS cache flushed."
+            }
+            is PendingConfirm.DisableAdGuard -> toggleAdGuard(enabled = false, durationMs = pending.durationMs)
+            PendingConfirm.ClearAdGuardLogs -> runDnsAction(
+                isPihole = false,
+                busyLabel = "Clearing logs...",
+                fallbackError = "Failed to clear AdGuard Home logs.",
+            ) { s ->
+                adGuard.clearQueryLog(s.config.adGuardUrl, s.config.adGuardUsername, s.secrets.adGuardPassword)
+                "AdGuard Home: query log cleared."
+            }
+            PendingConfirm.ClearAdGuardCache -> runDnsAction(
+                isPihole = false,
+                busyLabel = "Clearing cache...",
+                fallbackError = "Failed to clear AdGuard Home cache.",
+            ) { s ->
+                adGuard.clearCache(s.config.adGuardUrl, s.config.adGuardUsername, s.secrets.adGuardPassword)
+                "AdGuard Home: DNS cache cleared."
+            }
+            PendingConfirm.ResetAdGuardStats -> runDnsAction(
+                isPihole = false,
+                busyLabel = "Resetting stats...",
+                fallbackError = "Failed to reset AdGuard Home stats.",
+            ) { s ->
+                adGuard.resetStats(s.config.adGuardUrl, s.config.adGuardUsername, s.secrets.adGuardPassword)
+                "AdGuard Home: stats reset."
+            }
+            is PendingConfirm.ResetSshHostKey -> {
+                store.clearKnownHost(pending.hostPort)
+                _uiState.update {
+                    it.copy(
+                        sshKnownHosts = store.getKnownHosts(),
+                        noticeMessage = "Host key ${pending.hostPort} removed. Reconnect to verify the new key.",
+                    )
+                }
+            }
+            is PendingConfirm.SaveDhcpPool -> openWrtActions.executeSaveDhcpPool(pending)
+            is PendingConfirm.SaveSqmQueue -> openWrtActions.executeSaveSqmQueue(pending)
+            is PendingConfirm.ToggleFirewallEntry -> openWrtActions.executeToggleFirewallEntry(pending)
+            is PendingConfirm.InterfaceAction -> openWrtActions.executeInterfaceAction(pending)
+        }
+    }
+
+    fun requestResetSshHostKey(hostPort: String) {
+        _uiState.update { it.copy(pendingConfirm = PendingConfirm.ResetSshHostKey(hostPort)) }
+    }
+
+    fun openSshTerminal(
+        initialCommand: String? = null,
+        profile: SshProfile = _uiState.value.activeSshProfile,
+    ) {
+        val state = _uiState.value
+        val (target, creds) = try {
+            ArmbianSshClient.resolveEndpoint(profile, state.config, state.secrets)
+        } catch (err: Throwable) {
+            postNotice(err.message ?: "${profile.label} SSH target not configured.")
+            return
+        }
+        if (!ArmbianSshClient.hasCredentials(creds.authMode, creds.password, creds.privateKey)) {
+            postNotice("Set the ${profile.label} SSH password or OpenSSH private key in Settings first.")
+            return
+        }
+        if (!initialCommand.isNullOrBlank()) {
+            recordSshHistory(initialCommand)
+        }
+        _uiState.update { it.copy(selectedTab = 3, activeSshProfile = profile) }
+        val known = store.getKnownHosts()[target.hostPortKey]
+        SshSessionHub.connect(
+            target = target,
+            credentials = creds,
+            knownHost = known,
+            initialCommand = initialCommand,
+            onTrustRequired = { trust ->
+                _uiState.update {
+                    it.copy(
+                        pendingSshTrust = PendingSshTrust(
+                            check = trust.check,
+                            targetDisplay = target.display,
+                            retryKind = "terminal",
+                        ),
+                    )
+                }
+            },
+        )
+    }
+
+    fun sendSshLine(line: String, recordHistory: Boolean = false) {
+        if (recordHistory) recordSshHistory(line)
+        sendSshRaw((line + "\n").toByteArray(Charsets.UTF_8))
+    }
+
+    fun recordSshHistory(raw: String) {
+        val next = filterAndPrependSshHistory(_uiState.value.sshHistory, raw) ?: return
+        store.saveSshHistory(next)
+        _uiState.update { it.copy(sshHistory = next) }
+    }
+
+    fun removeSshHistoryItem(cmd: String) {
+        val next = _uiState.value.sshHistory.filterNot { it == cmd }
+        store.saveSshHistory(next)
+        _uiState.update { it.copy(sshHistory = next) }
+    }
+
+    fun clearSshHistory() {
+        store.saveSshHistory(emptyList())
+        _uiState.update { it.copy(sshHistory = emptyList()) }
+    }
+
+    fun sendSshRaw(bytes: ByteArray) {
+        SshSessionHub.sendRaw(bytes)
+    }
+
+    fun clearSshOutput() {
+        SshSessionHub.clearOutput()
+    }
+
+    fun disconnectSshTerminal() {
+        SshSessionHub.disconnect()
+    }
+
+    fun dismissSshTrustDialog() {
+        val pending = _uiState.value.pendingSshTrust
+        val reason = if (pending?.check is SshHostKeyCheck.Mismatch) {
+            "Connection blocked: SSH host key changed."
+        } else {
+            "Connection canceled: host key not trusted."
+        }
+        _uiState.update { it.copy(pendingSshTrust = null) }
+        if (pending?.retryKind == "terminal") {
+            SshSessionHub.markTrustDismissed(reason)
+        }
+        if (pending?.retryKind == "test") {
+            val testKey = pendingSshTestKey ?: "ssh"
+            _uiState.update {
+                it.copy(testResults = it.testResults + (testKey to "Failed: $reason"))
+            }
+        }
+        pendingSshTestKey = null
+        pendingSshTestArgs = null
+    }
+
+    fun trustAndContinueSsh() {
+        val pending = _uiState.value.pendingSshTrust ?: return
+        val unknown = pending.check as? SshHostKeyCheck.Unknown ?: run {
+            dismissSshTrustDialog()
+            return
+        }
+        store.saveKnownHost(unknown.serverKey)
+        SshSessionHub.clearAwaitingTrust()
+        _uiState.update {
+            it.copy(
+                sshKnownHosts = store.getKnownHosts(),
+                pendingSshTrust = null,
+            )
+        }
+        if (pending.retryKind == "terminal") {
+            openSshTerminal(SshSessionHub.pendingInitialCommand, _uiState.value.activeSshProfile)
+        } else {
+            val args = pendingSshTestArgs
+            val testKey = pendingSshTestKey ?: "ssh"
+            pendingSshTestArgs = null
+            pendingSshTestKey = null
+            if (args != null) testConnection(testKey, args.first, args.second)
+        }
+    }
+
+    private fun runDnsAction(
+        isPihole: Boolean,
+        busyLabel: String,
+        fallbackError: String,
+        startNotice: String? = null,
+        block: suspend (HomelabUiState) -> String,
+    ) {
+        val state = _uiState.value
+        val alreadyBusy = if (isPihole) state.piholeBusyAction != null else state.adGuardBusyAction != null
+        if (alreadyBusy) return
+        viewModelScope.launch {
+            _uiState.update { cur ->
+                val withBusy = if (isPihole) cur.copy(piholeBusyAction = busyLabel) else cur.copy(adGuardBusyAction = busyLabel)
+                if (startNotice != null) withBusy.copy(noticeMessage = startNotice) else withBusy
+            }
+            try {
+                postNotice(block(state))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                postNotice(err.message ?: fallbackError)
+            } finally {
+                _uiState.update { cur ->
+                    if (isPihole) cur.copy(piholeBusyAction = null) else cur.copy(adGuardBusyAction = null)
+                }
+            }
+            if (isPihole) refreshPihole() else refreshAdGuard()
+        }
+    }
+
+    fun dismissTaskProgress() {
+        if (_uiState.value.taskProgress?.running == true) return
+        _uiState.update { it.copy(taskProgress = null) }
+    }
+
+    fun openContainerLogs(container: DockerContainerItem) {
+        val state = _uiState.value
+        val epId = state.activeEndpointId ?: return
+        _uiState.update {
+            it.copy(logDialog = LogDialogState(container.name, loading = true, text = ""))
+        }
+        viewModelScope.launch {
+            try {
+                val text = portainer.fetchLogs(
+                    state.config.portainerUrl,
+                    state.secrets.portainerApiKey,
+                    epId,
+                    container.id,
+                    tail = 120,
+                )
+                _uiState.update {
+                    it.copy(logDialog = LogDialogState(container.name, loading = false, text = text))
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        logDialog = LogDialogState(
+                            containerName = container.name,
+                            loading = false,
+                            text = "",
+                            error = err.message ?: "Failed to read container logs.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissLogDialog() {
+        _uiState.update { it.copy(logDialog = null) }
+    }
+
+    fun startLanScan(extraPrefixRaw: String) {
+        scanJob?.cancel()
+        val hint = runCatching { LanScanner.readActiveNetworkHint(getApplication()) }.getOrDefault(NetworkHint())
+        val prefixes = buildList {
+            hint.subnetPrefix?.let { add(it) }
+            val extra = extraPrefixRaw.trim()
+            if (extra.isNotEmpty()) {
+                val parsed = LanScanner.normalizeSubnetPrefix(extra)
+                if (parsed == null) {
+                    _uiState.update {
+                        it.copy(
+                            scanHint = hint,
+                            scanning = false,
+                            scanError = "Invalid extra subnet format (example: 192.168.100).",
+                        )
+                    }
+                    return
+                }
+                add(parsed)
+            }
+        }
+        if (prefixes.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    scanHint = hint,
+                    scanning = false,
+                    scanError = "Local Wi-Fi/LAN not detected. Connect to your home network or enter a subnet manually (example: 192.168.1).",
+                )
+            }
+            return
+        }
+        scanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    scanHint = hint,
+                    scanning = true,
+                    scanStatus = "Preparing scan for ${prefixes.joinToString(", ")}...",
+                    scanError = null,
+                    scanCandidates = emptyList(),
+                )
+            }
+            try {
+                val found = LanScanner.scanSubnets(
+                    prefixes = prefixes,
+                    hint = hint,
+                    onProgress = { msg -> _uiState.update { it.copy(scanStatus = msg) } },
+                )
+                _uiState.update {
+                    it.copy(
+                        scanning = false,
+                        scanStatus = if (found.isEmpty()) {
+                            "No recognized services found on ${prefixes.joinToString(", ")}."
+                        } else {
+                            "Found ${found.size} service candidate(s)."
+                        },
+                        scanCandidates = found,
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(scanning = false, scanStatus = "Scan canceled.") }
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        scanning = false,
+                        scanError = err.message ?: "LAN scan failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelLanScan() {
+        scanJob?.cancel()
+        scanJob = null
+    }
+
+    fun applyCandidateToConfig(cfg: DeviceEndpointConfig, candidate: DiscoveryCandidate): DeviceEndpointConfig =
+        when (candidate.target) {
+            DiscoveryTarget.ONT -> cfg.copy(ontUrl = candidate.url)
+            DiscoveryTarget.SWITCH -> cfg.copy(switchUrl = candidate.url)
+            DiscoveryTarget.OPENWRT_WEB -> cfg.copy(openWrtWebUrl = candidate.url)
+            DiscoveryTarget.OPENWRT_UBUS -> cfg.copy(openWrtUbusUrl = candidate.url)
+            DiscoveryTarget.PORTAINER -> cfg.copy(portainerUrl = candidate.url)
+            DiscoveryTarget.GLANCES -> cfg.copy(glancesUrl = candidate.url)
+            DiscoveryTarget.PIHOLE -> cfg.copy(piholeUrl = candidate.url)
+            DiscoveryTarget.ADGUARD -> cfg.copy(adGuardUrl = candidate.url)
+        }
+
+    fun testConnection(key: String, config: DeviceEndpointConfig, secrets: HomelabSecrets) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(testingKey = key) }
+            val resultText = try {
+                when (key) {
+                    "portainer" -> {
+                        val eps = portainer.fetchEndpoints(config.portainerUrl, secrets.portainerApiKey)
+                        "OK: ${eps.size} endpoint(s) (${eps.joinToString { it.name }})."
+                    }
+                    "glances" -> {
+                        val g = glancesClient.fetchSummary(config.glancesUrl)
+                        val tempNote = g.tempCelsius?.let { ", temp ${HomelabFormat.formatTemp(it)}" }.orEmpty()
+                        "OK: Glances v${g.apiVersion} (CPU ${HomelabFormat.formatPercent(g.cpuPercent)}, RAM ${HomelabFormat.formatPercent(g.memPercent)}$tempNote)."
+                    }
+                    "pihole" -> {
+                        "OK: ${pihole.testConnection(config.piholeUrl, secrets.piholePassword)}"
+                    }
+                    "adguard" -> {
+                        val st = adGuard.fetchSummary(config.adGuardUrl, config.adGuardUsername, secrets.adGuardPassword)
+                        "OK: AdGuard ${st.version.ifBlank { "connected" }} (protection ${if (st.protectionEnabled) "on" else "off"})."
+                    }
+                    "openwrt" -> {
+                        val leases = openWrt.fetchDhcpLeases(config.openWrtUbusUrl, config.openWrtUsername, secrets.openWrtPassword)
+                        "OK: ${leases.size} DHCP lease(s) loaded."
+                    }
+                    "ssh", "ssh_openwrt" -> {
+                        val profile = if (key == "ssh_openwrt") SshProfile.OPENWRT else SshProfile.ARMBIAN
+                        val (target, creds) = ArmbianSshClient.resolveEndpoint(profile, config, secrets)
+                        val known = store.getKnownHosts()[target.hostPortKey]
+                        "OK: ${sshClient.testConnection(target, creds, known)}"
+                    }
+                    else -> {
+                        val targetUrl = when (key) {
+                            "ont" -> config.ontUrl
+                            "switch" -> config.switchUrl
+                            else -> ""
+                        }
+                        val kind = if (key == "ont") DeviceKind.ONT else DeviceKind.SWITCH
+                        val check = ReachabilityChecker.check(kind, targetUrl)
+                        if (check.online) "OK: reachable (${check.latencyMs} ms)." else "Failed: ${check.detail}."
+                    }
+                }
+            } catch (trust: HostKeyTrustRequiredException) {
+                if (key == "ssh" || key == "ssh_openwrt") {
+                    val profile = if (key == "ssh_openwrt") SshProfile.OPENWRT else SshProfile.ARMBIAN
+                    val target = LabHttp.runSuspendCatching {
+                        ArmbianSshClient.resolveEndpoint(profile, config, secrets).first
+                    }.getOrNull()
+                    pendingSshTestKey = key
+                    pendingSshTestArgs = config to secrets
+                    _uiState.update {
+                        it.copy(
+                            pendingSshTrust = PendingSshTrust(
+                                check = trust.check,
+                                targetDisplay = target?.display ?: "SSH",
+                                retryKind = "test",
+                            ),
+                        )
+                    }
+                }
+                "Waiting for SSH host key verification..."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                "Failed: ${err.message ?: "Unknown error"}"
+            }
+            _uiState.update {
+                it.copy(
+                    testingKey = null,
+                    testResults = it.testResults + (key to resultText),
+                )
+            }
+        }
+    }
+
+    private fun executePruneImages() {
+        val state = _uiState.value
+        val epId = state.activeEndpointId ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(pruningImages = true) }
+            try {
+                val (deleted, reclaimed) = portainer.pruneDanglingImages(
+                    state.config.portainerUrl,
+                    state.secrets.portainerApiKey,
+                    epId,
+                )
+                postNotice("Prune complete: $deleted item(s) removed (${HomelabFormat.formatBytesCompact(reclaimed)} freed).")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                postNotice(err.message ?: "Failed to prune dangling images.")
+            } finally {
+                _uiState.update { it.copy(pruningImages = false) }
+            }
+            refreshDocker()
+        }
+    }
+
+    private fun actionGerund(action: ContainerPowerAction): String = when (action) {
+        ContainerPowerAction.START -> "Starting"
+        ContainerPowerAction.STOP -> "Stopping"
+        ContainerPowerAction.RESTART -> "Restarting"
+    }
+
+    private fun actionPast(action: ContainerPowerAction): String = when (action) {
+        ContainerPowerAction.START -> "started"
+        ContainerPowerAction.STOP -> "stopped"
+        ContainerPowerAction.RESTART -> "restarted"
+    }
+
+    private fun executeContainerAction(container: DockerContainerItem, action: ContainerPowerAction) {
+        val state = _uiState.value
+        val epId = state.activeEndpointId ?: return
+        if (container.id in state.busyContainerIds) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    busyContainerIds = it.busyContainerIds + container.id,
+                    noticeMessage = "${actionGerund(action)} ${container.name}...",
+                )
+            }
+            try {
+                portainer.performAction(
+                    state.config.portainerUrl,
+                    state.secrets.portainerApiKey,
+                    epId,
+                    container.id,
+                    action,
+                )
+                postNotice("${container.name}: ${actionPast(action)}.")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                postNotice(err.message ?: "Failed to run container action.")
+            } finally {
+                _uiState.update { it.copy(busyContainerIds = it.busyContainerIds - container.id) }
+            }
+            refreshDocker()
+        }
+    }
+
+    private fun executeStackAction(stack: DockerStackItem, action: ContainerPowerAction) {
+        val state = _uiState.value
+        val epId = state.activeEndpointId ?: return
+        if (stack.id in state.busyStackIds) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    busyStackIds = it.busyStackIds + stack.id,
+                    noticeMessage = "${actionGerund(action)} stack ${stack.name}...",
+                )
+            }
+            try {
+                portainer.performStackAction(
+                    state.config.portainerUrl,
+                    state.secrets.portainerApiKey,
+                    epId,
+                    stack.id,
+                    action,
+                )
+                postNotice("Stack ${stack.name}: ${action.path} requested, checking status...")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                postNotice(err.message ?: "Failed to run stack action.")
+            } finally {
+                _uiState.update { it.copy(busyStackIds = it.busyStackIds - stack.id) }
+            }
+            deployingPollCount = 0
+            refreshDocker()
+        }
+    }
+
+    private fun scheduleDeployingPollIfNeeded(stacks: List<DockerStackItem>) {
+        val needsPoll = shouldPollDeployingStacks(stacks)
+        if (!needsPoll) {
+            deployingPollJob?.cancel()
+            deployingPollJob = null
+            deployingPollCount = 0
+            return
+        }
+        if (deployingPollJob?.isActive == true || deployingPollCount >= MAX_DEPLOYING_POLLS) return
+        deployingPollCount += 1
+        deployingPollJob = viewModelScope.launch {
+            delay(DEPLOYING_POLL_INTERVAL_MS)
+            deployingPollJob = null
+            refreshDocker()
+        }
+    }
+
+    override fun onCleared() {
+        scanJob?.cancel()
+        deployingPollJob?.cancel()
+        // Keep SshSessionHub alive across Activity/ViewModel recreation; user disconnects explicitly or via notification.
+    }
+
+    companion object {
+        const val STACK_STATUS_DEPLOYING = 3
+        private const val DEPLOYING_POLL_INTERVAL_MS = 3_000L
+        private const val MAX_DEPLOYING_POLLS = 20
+
+        internal fun shouldPollDeployingStacks(stacks: List<DockerStackItem>): Boolean =
+            stacks.any { it.statusCode == STACK_STATUS_DEPLOYING }
+
+        internal fun filterAndPrependSshHistory(
+            existing: List<String>,
+            raw: String,
+            maxItems: Int = 30,
+        ): List<String>? {
+            val cmd = raw.trim()
+            if (cmd.length < 2 || cmd in setOf("clear", "exit")) return null
+            return (listOf(cmd) + existing.filterNot { it == cmd }).take(maxItems)
+        }
+    }
+
+    private fun runTaskWithProgress(
+        title: String,
+        initialLine: String,
+        onSuccess: (HomelabUiState) -> HomelabUiState,
+        block: suspend ((String) -> Unit) -> String,
+    ) {
+        _uiState.update {
+            it.copy(
+                taskProgress = TaskProgressState(
+                    title = title,
+                    running = true,
+                    lines = listOf(initialLine),
+                ),
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val summary = block { line ->
+                    _uiState.update { cur ->
+                        val prev = cur.taskProgress ?: return@update cur
+                        cur.copy(taskProgress = prev.copy(lines = prev.lines + line))
+                    }
+                }
+                _uiState.update { cur ->
+                    val prev = cur.taskProgress ?: return@update cur
+                    onSuccess(cur).copy(
+                        taskProgress = prev.copy(
+                            running = false,
+                            succeeded = true,
+                            lines = prev.lines + summary,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { cur ->
+                    val prev = cur.taskProgress ?: return@update cur
+                    cur.copy(
+                        taskProgress = prev.copy(
+                            running = false,
+                            succeeded = false,
+                            lines = prev.lines + (err.message ?: "Task failed."),
+                        ),
+                    )
+                }
+            }
+            refreshDocker()
+        }
+    }
+
+    private fun executeStackUpdate(stack: DockerStackItem) {
+        val state = _uiState.value
+        val epId = state.activeEndpointId ?: return
+        runTaskWithProgress(
+            title = "Update stack ${stack.name}",
+            initialLine = "Preparing Compose redeploy via Portainer CE API...",
+            onSuccess = { cur ->
+                val stackContainerIds = cur.containers
+                    .filter { it.composeProject.equals(stack.name, ignoreCase = true) }
+                    .map { it.id }
+                    .toSet()
+                cur.copy(imageUpdates = cur.imageUpdates - stackContainerIds)
+            },
+        ) { onProgress ->
+            portainer.updateStackWithPull(
+                baseUrl = state.config.portainerUrl,
+                apiKey = state.secrets.portainerApiKey,
+                endpointId = epId,
+                stack = stack,
+                onProgress = onProgress,
+            )
+        }
+    }
+
+    private fun executeContainerUpdate(container: DockerContainerItem) {
+        val state = _uiState.value
+        val epId = state.activeEndpointId ?: return
+        runTaskWithProgress(
+            title = "Update ${container.name}",
+            initialLine = "Preparing safe pull and recreate...",
+            onSuccess = { cur -> cur.copy(imageUpdates = cur.imageUpdates - container.id) },
+        ) { onProgress ->
+            portainer.recreateWithPull(
+                baseUrl = state.config.portainerUrl,
+                apiKey = state.secrets.portainerApiKey,
+                endpointId = epId,
+                container = container,
+                onProgress = onProgress,
+            )
+        }
+    }
+
+    private fun togglePihole(enabled: Boolean, timerSeconds: Int?) {
+        runDnsAction(
+            isPihole = true,
+            busyLabel = if (enabled) "Enabling..." else if (timerSeconds != null) "Pausing..." else "Disabling...",
+            fallbackError = "Failed to change Pi-hole status.",
+        ) { state ->
+            pihole.setBlocking(state.config.piholeUrl, state.secrets.piholePassword, enabled, timerSeconds)
+            when {
+                enabled -> "Pi-hole blocking enabled."
+                timerSeconds != null -> "Pi-hole paused for ${timerSeconds / 60} min."
+                else -> "Pi-hole blocking disabled."
+            }
+        }
+    }
+
+    private fun toggleAdGuard(enabled: Boolean, durationMs: Long?) {
+        runDnsAction(
+            isPihole = false,
+            busyLabel = if (enabled) "Enabling..." else if (durationMs != null) "Pausing..." else "Disabling...",
+            fallbackError = "Failed to change AdGuard Home status.",
+        ) { state ->
+            adGuard.setProtection(
+                state.config.adGuardUrl,
+                state.config.adGuardUsername,
+                state.secrets.adGuardPassword,
+                enabled,
+                durationMs,
+            )
+            when {
+                enabled -> "AdGuard Home protection enabled."
+                durationMs != null -> "AdGuard Home paused for ${durationMs / 60_000L} min."
+                else -> "AdGuard Home protection disabled."
+            }
+        }
+    }
+}

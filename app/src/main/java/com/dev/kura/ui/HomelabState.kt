@@ -1,0 +1,205 @@
+package com.dev.kura.ui
+
+import com.dev.kura.data.model.AdGuardSummary
+import com.dev.kura.data.model.DeviceEndpointConfig
+import com.dev.kura.data.model.DeviceKind
+import com.dev.kura.data.model.DeviceReachability
+import com.dev.kura.data.model.DhcpLeaseItem
+import com.dev.kura.data.model.DiscoveryCandidate
+import com.dev.kura.data.model.DockerContainerItem
+import com.dev.kura.data.model.DockerDiskSummary
+import com.dev.kura.data.model.DockerStackItem
+import com.dev.kura.data.model.GlancesSummary
+import com.dev.kura.data.model.HomelabSecrets
+import com.dev.kura.data.model.ImageUpdateInfo
+import com.dev.kura.data.model.NetworkHint
+import com.dev.kura.data.model.OpenWrtBoardInfo
+import com.dev.kura.data.model.OpenWrtDhcpPool
+import com.dev.kura.data.model.OpenWrtFirewallSnapshot
+import com.dev.kura.data.model.OpenWrtInterfaceInfo
+import com.dev.kura.data.model.OpenWrtSqmQueue
+import com.dev.kura.data.model.PiholeSummary
+import com.dev.kura.data.model.PortainerEndpointInfo
+import com.dev.kura.data.model.SshKnownHost
+import com.dev.kura.data.model.SshProfile
+import com.dev.kura.data.model.SshTerminalState
+import com.dev.kura.data.model.ThemePreference
+import com.dev.kura.data.network.ContainerPowerAction
+import com.dev.kura.data.network.SshHostKeyCheck
+
+enum class DockerViewMode(val label: String) {
+    STACKS("Stacks"),
+    CONTAINERS("Containers"),
+}
+
+enum class NetworkViewMode(val label: String) {
+    DNS_DHCP("DNS & DHCP"),
+    OPENWRT("OpenWrt"),
+}
+
+enum class DockerFilter(val label: String) {
+    ALL("All"),
+    RUNNING("Running"),
+    STOPPED("Stopped"),
+    CRITICAL("Critical"),
+}
+
+enum class InterfacePowerAction(val label: String) {
+    START("Start"),
+    STOP("Stop"),
+    RESTART("Restart"),
+}
+
+sealed interface PendingConfirm {
+    data class ContainerAction(
+        val container: DockerContainerItem,
+        val action: ContainerPowerAction,
+    ) : PendingConfirm
+
+    data class UpdateContainer(val container: DockerContainerItem) : PendingConfirm
+
+    data class StackAction(
+        val stack: DockerStackItem,
+        val action: ContainerPowerAction,
+    ) : PendingConfirm
+
+    data class UpdateStack(val stack: DockerStackItem) : PendingConfirm
+
+    data object PruneDanglingImages : PendingConfirm
+
+    data class DisablePihole(val timerSeconds: Int?) : PendingConfirm
+
+    data object FlushPiholeLogs : PendingConfirm
+
+    data object RestartPiholeDns : PendingConfirm
+
+    data class DisableAdGuard(val durationMs: Long?) : PendingConfirm
+
+    data object ClearAdGuardLogs : PendingConfirm
+
+    data object ClearAdGuardCache : PendingConfirm
+
+    data object ResetAdGuardStats : PendingConfirm
+
+    data class ResetSshHostKey(val hostPort: String) : PendingConfirm
+
+    data class SaveDhcpPool(
+        val pool: OpenWrtDhcpPool,
+        val enabled: Boolean,
+        val start: Int,
+        val limit: Int,
+        val leaseTime: String,
+        val customDnsRaw: String,
+    ) : PendingConfirm
+
+    data class SaveSqmQueue(
+        val queue: OpenWrtSqmQueue,
+        val enabled: Boolean,
+        val downloadKbps: Int,
+        val uploadKbps: Int,
+    ) : PendingConfirm
+
+    data class ToggleFirewallEntry(
+        val sectionName: String,
+        val label: String,
+        val kind: String,
+        val enabled: Boolean,
+    ) : PendingConfirm
+
+    data class InterfaceAction(
+        val interfaceName: String,
+        val action: InterfacePowerAction,
+    ) : PendingConfirm
+}
+
+data class PendingSshTrust(
+    val check: SshHostKeyCheck,
+    val targetDisplay: String,
+    val retryKind: String,
+)
+
+data class TaskProgressState(
+    val title: String,
+    val running: Boolean,
+    val lines: List<String>,
+    val succeeded: Boolean? = null,
+)
+
+data class LogDialogState(
+    val containerName: String,
+    val loading: Boolean,
+    val text: String,
+    val error: String? = null,
+)
+
+data class HomelabUiState(
+    val selectedTab: Int = 0,
+    val config: DeviceEndpointConfig = DeviceEndpointConfig(),
+    val secrets: HomelabSecrets = HomelabSecrets(),
+    val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val dynamicColor: Boolean = false,
+    val devices: List<DeviceReachability> = DeviceKind.entries.map {
+        DeviceReachability(it, "", configured = false, online = false, detail = "URL not set")
+    },
+    val reachabilityLoading: Boolean = false,
+    val endpoints: List<PortainerEndpointInfo> = emptyList(),
+    val activeEndpointId: Int? = null,
+    val dockerViewMode: DockerViewMode = DockerViewMode.STACKS,
+    val stacks: List<DockerStackItem> = emptyList(),
+    val stacksError: String? = null,
+    val busyStackIds: Set<Int> = emptySet(),
+    val busyContainerIds: Set<String> = emptySet(),
+    val containers: List<DockerContainerItem> = emptyList(),
+    val dockerLoading: Boolean = false,
+    val dockerError: String? = null,
+    val diskSummary: DockerDiskSummary? = null,
+    val pruningImages: Boolean = false,
+    val imageUpdates: Map<String, ImageUpdateInfo> = emptyMap(),
+    val checkingUpdates: Boolean = false,
+    val updateCheckStatus: String = "",
+    val dockerQuery: String = "",
+    val dockerFilter: DockerFilter = DockerFilter.ALL,
+    val glances: GlancesSummary? = null,
+    val glancesLoading: Boolean = false,
+    val glancesError: String? = null,
+    val pihole: PiholeSummary? = null,
+    val piholeLoading: Boolean = false,
+    val piholeBusyAction: String? = null,
+    val piholeError: String? = null,
+    val adGuard: AdGuardSummary? = null,
+    val adGuardLoading: Boolean = false,
+    val adGuardBusyAction: String? = null,
+    val adGuardError: String? = null,
+    val dhcpLeases: List<DhcpLeaseItem> = emptyList(),
+    val dhcpLoading: Boolean = false,
+    val dhcpError: String? = null,
+    val dhcpQuery: String = "",
+    val networkViewMode: NetworkViewMode = NetworkViewMode.DNS_DHCP,
+    val openWrtBoard: OpenWrtBoardInfo? = null,
+    val openWrtInterfaces: List<OpenWrtInterfaceInfo> = emptyList(),
+    val openWrtDhcpPools: List<OpenWrtDhcpPool> = emptyList(),
+    val openWrtDhcpPoolsError: String? = null,
+    val openWrtSqm: List<OpenWrtSqmQueue> = emptyList(),
+    val openWrtSqmError: String? = null,
+    val openWrtFirewall: OpenWrtFirewallSnapshot? = null,
+    val openWrtFirewallError: String? = null,
+    val openWrtLoading: Boolean = false,
+    val openWrtBusySection: String? = null,
+    val openWrtError: String? = null,
+    val testingKey: String? = null,
+    val testResults: Map<String, String> = emptyMap(),
+    val scanning: Boolean = false,
+    val scanStatus: String = "",
+    val scanError: String? = null,
+    val scanHint: NetworkHint = NetworkHint(),
+    val scanCandidates: List<DiscoveryCandidate> = emptyList(),
+    val pendingConfirm: PendingConfirm? = null,
+    val taskProgress: TaskProgressState? = null,
+    val logDialog: LogDialogState? = null,
+    val sshKnownHosts: Map<String, SshKnownHost> = emptyMap(),
+    val sshHistory: List<String> = emptyList(),
+    val activeSshProfile: SshProfile = SshProfile.ARMBIAN,
+    val sshTerminal: SshTerminalState = SshTerminalState(),
+    val pendingSshTrust: PendingSshTrust? = null,
+    val noticeMessage: String? = null,
+)
