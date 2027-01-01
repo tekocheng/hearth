@@ -176,11 +176,12 @@ fun HomelabRoot(
     val floatingBarClearance = if (imeOpen) 0.dp else 70.dp + navBarBottom
 
     CompositionLocalProvider(LocalBottomBarPadding provides floatingBarClearance) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
         ) {
+            Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -336,6 +337,7 @@ fun HomelabRoot(
                         }
                     },
                 )
+            }
             }
         }
     }

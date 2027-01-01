@@ -348,11 +348,12 @@ fun DockerTab(
                         }
 
                         itemsIndexed(filteredStacks, key = { _, item -> "stack-${item.id}" }) { idx, stack ->
-                            val stackUpdates = state.containers
+                            val stackContainers = state.containers
                                 .filter { it.composeProject.equals(stack.name, ignoreCase = true) }
-                                .mapNotNull { state.imageUpdates[it.id] }
+                            val stackUpdates = stackContainers.mapNotNull { state.imageUpdates[it.id] }
                             val updateAvailCount = stackUpdates.count { it.status == ImageUpdateStatus.UPDATE_AVAILABLE }
-                            val allUpToDate = stackUpdates.isNotEmpty() &&
+                            val allUpToDate = stackContainers.isNotEmpty() &&
+                                stackUpdates.size == stackContainers.size &&
                                 stackUpdates.all { it.status == ImageUpdateStatus.UP_TO_DATE }
                             val stackUpdateNote = when {
                                 updateAvailCount > 0 -> "Update ($updateAvailCount)" to ImageUpdateStatus.UPDATE_AVAILABLE
@@ -476,6 +477,7 @@ private fun StackRow(
     val isDeploying = stack.statusCode == HomelabViewModel.STACK_STATUS_DEPLOYING
     val inProgress = isBusy || isDeploying
     val hasUpdate = updateNote?.second == ImageUpdateStatus.UPDATE_AVAILABLE
+    val isUpToDate = updateNote?.second == ImageUpdateStatus.UP_TO_DATE
     val dotColor = when {
         inProgress -> sem.warning
         stack.statusCode == 1 -> sem.ok
@@ -572,20 +574,22 @@ private fun StackRow(
                             onClick = onStart,
                         )
                     }
-                    if (hasUpdate) {
-                        OpsPrimaryButton(
-                            text = "Update stack",
-                            icon = Icons.Rounded.SystemUpdateAlt,
-                            enabled = !inProgress,
-                            onClick = onUpdate,
-                        )
-                    } else {
-                        OpsOutlinedButton(
-                            text = "Update stack",
-                            icon = Icons.Rounded.SystemUpdateAlt,
-                            enabled = !inProgress,
-                            onClick = onUpdate,
-                        )
+                    if (!isUpToDate) {
+                        if (hasUpdate) {
+                            OpsPrimaryButton(
+                                text = "Update stack",
+                                icon = Icons.Rounded.SystemUpdateAlt,
+                                enabled = !inProgress,
+                                onClick = onUpdate,
+                            )
+                        } else {
+                            OpsOutlinedButton(
+                                text = "Update stack",
+                                icon = Icons.Rounded.SystemUpdateAlt,
+                                enabled = !inProgress,
+                                onClick = onUpdate,
+                            )
+                        }
                     }
                 }
             }
@@ -609,6 +613,7 @@ private fun ContainerRow(
 ) {
     val sem = LocalLabSemanticColors.current
     val hasUpdate = updateInfo?.status == ImageUpdateStatus.UPDATE_AVAILABLE
+    val isUpToDate = updateInfo?.status == ImageUpdateStatus.UP_TO_DATE
     val dotColor = when {
         isBusy -> sem.warning
         container.isRunning -> sem.ok
@@ -737,7 +742,7 @@ private fun ContainerRow(
                         onClick = { onOpenWeb(webUrl) },
                     )
                 }
-                if (!container.criticality.blocksSelfUpdate) {
+                if (!container.criticality.blocksSelfUpdate && !isUpToDate) {
                     if (hasUpdate) {
                         OpsPrimaryButton(
                             text = "Update",
