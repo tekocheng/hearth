@@ -9,6 +9,16 @@ enum class ThemePreference(val label: String) {
     DARK("Dark"),
 }
 
+data class NotificationSettings(
+    val dockerUpdatesEnabled: Boolean = false,
+    val dhcpNewDeviceEnabled: Boolean = false,
+    val nodeDownEnabled: Boolean = false,
+    val intervalMinutes: Int = 60,
+) {
+    val anyEnabled: Boolean
+        get() = dockerUpdatesEnabled || dhcpNewDeviceEnabled || nodeDownEnabled
+}
+
 enum class SshAuthMode(val label: String) {
     PASSWORD("Password"),
     OPENSSH_KEY("OpenSSH Key"),

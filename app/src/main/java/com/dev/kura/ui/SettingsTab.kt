@@ -1,5 +1,7 @@
 package com.dev.kura.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -46,11 +48,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dev.kura.data.model.DiscoveryTarget
+import com.dev.kura.data.model.NotificationSettings
 import com.dev.kura.data.model.SshAuthMode
 import com.dev.kura.data.model.SshKnownHost
 import com.dev.kura.data.model.SshProfile
 import com.dev.kura.data.model.ThemePreference
 import com.dev.kura.data.network.ArmbianSshClient
+import com.dev.kura.data.network.HomelabMonitorWorker
 import com.dev.kura.ui.theme.LocalLabSemanticColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -68,8 +72,32 @@ fun SettingsTab(
     var showArmbianKey by remember { mutableStateOf(false) }
     var showOpenWrtKey by remember { mutableStateOf(false) }
     var pickKeyTarget by remember { mutableStateOf(SshProfile.ARMBIAN) }
+    var pendingNotifUpdate by remember { mutableStateOf<((NotificationSettings) -> NotificationSettings)?>(null) }
     val context = LocalContext.current
     val sem = LocalLabSemanticColors.current
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val applyUpdate = pendingNotifUpdate
+        pendingNotifUpdate = null
+        if (granted && applyUpdate != null) {
+            vm.updateNotificationSettings(applyUpdate(state.notificationSettings))
+        } else if (!granted) {
+            vm.postNotice("Notification permission denied. Enable it in App Info > Hearth > Notifications.")
+        }
+    }
+
+    fun applyNotifChange(transform: (NotificationSettings) -> NotificationSettings) {
+        val next = transform(state.notificationSettings)
+        val turningOn = next.anyEnabled && !state.notificationSettings.anyEnabled
+        if (turningOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !HomelabMonitorWorker.canPostNotifications(context)) {
+            pendingNotifUpdate = transform
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            vm.updateNotificationSettings(next)
+        }
+    }
 
     val pickKeyLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -438,6 +466,89 @@ fun SettingsTab(
                     }
                     Switch(checked = state.dynamicColor, onCheckedChange = vm::setDynamicColor)
                 }
+            }
+        }
+
+        SectionLabel("Notifications (Background)")
+        OpsPanel {
+            val notif = state.notificationSettings
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Docker image updates", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Checked at most every 6h to avoid registry rate limits.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = notif.dockerUpdatesEnabled,
+                        onCheckedChange = { on -> applyNotifChange { it.copy(dockerUpdatesEnabled = on) } },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("New DHCP devices", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Alerts once per unknown MAC on OpenWrt. First run seeds existing devices silently.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = notif.dhcpNewDeviceEnabled,
+                        onCheckedChange = { on -> applyNotifChange { it.copy(dhcpNewDeviceEnabled = on) } },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Node offline alerts", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Skipped when all configured nodes drop at once (off LAN/Tailscale).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = notif.nodeDownEnabled,
+                        onCheckedChange = { on -> applyNotifChange { it.copy(nodeDownEnabled = on) } },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Text(
+                    text = "Check interval",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OpsSegmentedSwitch(
+                    items = listOf(15, 30, 60, 360),
+                    selectedItem = if (notif.intervalMinutes in listOf(15, 30, 60, 360)) notif.intervalMinutes else 60,
+                    labelOf = { m -> if (m >= 60) "${m / 60}h" else "${m}m" },
+                    onSelect = { m -> vm.updateNotificationSettings(notif.copy(intervalMinutes = m)) },
+                )
+                Text(
+                    text = "Android WorkManager runs at least every 15m and uses separate channels per alert type.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

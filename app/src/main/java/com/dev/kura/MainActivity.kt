@@ -44,8 +44,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(SshKeepAliveService.EXTRA_OPEN_TERMINAL, false) == true) {
-            vm.selectTab(3)
+        when {
+            intent?.getBooleanExtra(SshKeepAliveService.EXTRA_OPEN_TERMINAL, false) == true -> vm.selectTab(3)
+            intent?.hasExtra(EXTRA_OPEN_TAB) == true -> {
+                val tab = intent.getIntExtra(EXTRA_OPEN_TAB, -1)
+                if (tab in 0..4) vm.selectTab(tab)
+            }
         }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_TAB = "extra_open_tab"
     }
 }

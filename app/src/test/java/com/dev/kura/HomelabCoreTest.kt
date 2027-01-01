@@ -1037,6 +1037,68 @@ class HomelabCoreTest {
         }
     }
 
+    @Test
+    fun homelabMonitorDiffsAvoidSpamAcrossDhcpDockerAndNodes() {
+        val leases = listOf(
+            com.dev.kura.data.model.DhcpLeaseItem("phone", "192.168.1.20", "aa:bb:cc:dd:ee:01", 3600),
+            com.dev.kura.data.model.DhcpLeaseItem("tv", "192.168.1.21", "AA:BB:CC:DD:EE:02", 3600),
+        )
+        // First run records baseline silently without alerting existing LAN devices.
+        val (firstAlert, baseline) = com.dev.kura.data.network.HomelabMonitorWorker.diffNewDhcpDevices(
+            leases = leases,
+            knownMacs = emptySet(),
+            initialized = false,
+        )
+        assertTrue(firstAlert.isEmpty())
+        assertEquals(setOf("AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02"), baseline)
+
+        // Renewals / case differences stay silent; only genuinely new MACs trigger an alert.
+        val (secondAlert, nextKnown) = com.dev.kura.data.network.HomelabMonitorWorker.diffNewDhcpDevices(
+            leases = leases + com.dev.kura.data.model.DhcpLeaseItem("guest", "192.168.1.50", "aa:bb:cc:dd:ee:03", 3600),
+            knownMacs = baseline,
+            initialized = true,
+        )
+        assertEquals(listOf("guest"), secondAlert.map { it.hostname })
+        assertTrue("AA:BB:CC:DD:EE:03" in nextKnown)
+
+        // Docker updates notify once per remote digest and clear once updated.
+        val c1 = com.dev.kura.data.model.DockerContainerItem("1", "caddy", "caddy:latest", "running", "Up", "", CriticalityKind.PROXY)
+        val u1 = mapOf("1" to com.dev.kura.data.model.ImageUpdateInfo(ImageUpdateStatus.UPDATE_AVAILABLE, remoteDigest = "sha256:aaa"))
+        val (docFresh1, notified1) = com.dev.kura.data.network.HomelabMonitorWorker.diffNewDockerUpdates(listOf(c1), u1, emptyMap())
+        assertEquals(listOf("caddy"), docFresh1.map { it.first.name })
+        val (docFresh2, notified2) = com.dev.kura.data.network.HomelabMonitorWorker.diffNewDockerUpdates(listOf(c1), u1, notified1)
+        assertTrue(docFresh2.isEmpty())
+        assertEquals(mapOf("caddy" to "sha256:aaa"), notified2)
+        val uErr = mapOf("1" to com.dev.kura.data.model.ImageUpdateInfo(ImageUpdateStatus.ERROR, message = "HTTP 429"))
+        val (docOnErr, notifiedKept) = com.dev.kura.data.network.HomelabMonitorWorker.diffNewDockerUpdates(listOf(c1), uErr, notified2)
+        assertTrue(docOnErr.isEmpty())
+        assertEquals(mapOf("caddy" to "sha256:aaa"), notifiedKept)
+        val uUpToDate = mapOf("1" to com.dev.kura.data.model.ImageUpdateInfo(ImageUpdateStatus.UP_TO_DATE, remoteDigest = "sha256:aaa"))
+        val (_, notifiedCleared) = com.dev.kura.data.network.HomelabMonitorWorker.diffNewDockerUpdates(listOf(c1), uUpToDate, notifiedKept)
+        assertTrue(notifiedCleared.isEmpty())
+
+        assertTrue(com.dev.kura.data.network.HomelabMonitorWorker.shouldRunDockerCheck(0L, 1_000L))
+        assertFalse(com.dev.kura.data.network.HomelabMonitorWorker.shouldRunDockerCheck(1_000L, 1_000L + 60_000L))
+        assertTrue(
+            com.dev.kura.data.network.HomelabMonitorWorker.shouldRunDockerCheck(
+                1_000L,
+                1_000L + com.dev.kura.data.network.HomelabMonitorWorker.DOCKER_CHECK_INTERVAL_MS,
+            ),
+        )
+
+        // Node alerts notify once on transition and stay quiet when all configured nodes drop simultaneously.
+        val openWrtDown = com.dev.kura.data.model.DeviceReachability(com.dev.kura.data.model.DeviceKind.OPENWRT, "http://192.168.1.1", true, false)
+        val armbianUp = com.dev.kura.data.model.DeviceReachability(com.dev.kura.data.model.DeviceKind.ARMBIAN, "http://192.168.1.10", true, true)
+        val (n1, off1) = com.dev.kura.data.network.HomelabMonitorWorker.diffOfflineTransitions(listOf(openWrtDown, armbianUp), emptySet())
+        assertEquals(listOf(com.dev.kura.data.model.DeviceKind.OPENWRT), n1.map { it.kind })
+        val (n2, _) = com.dev.kura.data.network.HomelabMonitorWorker.diffOfflineTransitions(listOf(openWrtDown, armbianUp), off1)
+        assertTrue(n2.isEmpty())
+        val armbianDown = armbianUp.copy(online = false)
+        val (nAllDown, offKept) = com.dev.kura.data.network.HomelabMonitorWorker.diffOfflineTransitions(listOf(openWrtDown, armbianDown), off1)
+        assertTrue(nAllDown.isEmpty())
+        assertEquals(off1, offKept)
+    }
+
     private open class FakeHttpUrlConnection(
         uri: URI,
         private val headersCaptured: MutableMap<String, String>,

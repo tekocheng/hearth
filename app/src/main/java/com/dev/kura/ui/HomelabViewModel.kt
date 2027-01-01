@@ -13,6 +13,7 @@ import com.dev.kura.data.model.HomelabSecrets
 import com.dev.kura.data.model.ImageUpdateInfo
 import com.dev.kura.data.model.ImageUpdateStatus
 import com.dev.kura.data.model.NetworkHint
+import com.dev.kura.data.model.NotificationSettings
 import com.dev.kura.data.model.OpenWrtDhcpPool
 import com.dev.kura.data.model.OpenWrtSqmQueue
 import com.dev.kura.data.model.SshProfile
@@ -21,6 +22,7 @@ import com.dev.kura.data.network.AdGuardClient
 import com.dev.kura.data.network.ArmbianSshClient
 import com.dev.kura.data.network.ContainerPowerAction
 import com.dev.kura.data.network.GlancesClient
+import com.dev.kura.data.network.HomelabMonitorScheduler
 import com.dev.kura.data.network.HostKeyTrustRequiredException
 import com.dev.kura.data.network.LabHttp
 import com.dev.kura.data.network.LanScanner
@@ -70,6 +72,7 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             sshTerminal = SshSessionHub.state.value.copy(output = ""),
             themePreference = store.getThemePreference(),
             dynamicColor = store.isDynamicColorEnabled(),
+            notificationSettings = store.getNotificationSettings(),
         ),
     )
     val uiState: StateFlow<HomelabUiState> = _uiState.asStateFlow()
@@ -83,6 +86,7 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         SshSessionHub.bindContext(app)
+        HomelabMonitorScheduler.syncSchedule(app, _uiState.value.notificationSettings)
         viewModelScope.launch {
             // Strip high-frequency PTY output so streaming bytes only recompose TerminalTab.
             SshSessionHub.state.collect { ssh ->
@@ -117,6 +121,12 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
     fun setDynamicColor(enabled: Boolean) {
         store.setDynamicColorEnabled(enabled)
         _uiState.update { it.copy(dynamicColor = enabled) }
+    }
+
+    fun updateNotificationSettings(settings: NotificationSettings) {
+        store.saveNotificationSettings(settings)
+        _uiState.update { it.copy(notificationSettings = settings) }
+        HomelabMonitorScheduler.syncSchedule(getApplication(), settings)
     }
 
     fun setDockerViewMode(mode: DockerViewMode) {

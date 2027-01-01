@@ -8,6 +8,7 @@ import android.security.keystore.KeyProperties
 import androidx.core.content.edit
 import com.dev.kura.data.model.DeviceEndpointConfig
 import com.dev.kura.data.model.HomelabSecrets
+import com.dev.kura.data.model.NotificationSettings
 import com.dev.kura.data.model.SshAuthMode
 import com.dev.kura.data.model.SshKnownHost
 import com.dev.kura.data.model.ThemePreference
@@ -182,6 +183,98 @@ class HomelabStore(context: Context) {
         prefs.edit { putBoolean(KEY_DYNAMIC_COLOR, enabled) }
     }
 
+    fun getNotificationSettings(): NotificationSettings = synchronized(prefsLock) {
+        val rawInterval = prefs.getInt(KEY_NOTIF_INTERVAL_MIN, 60)
+        val interval = if (rawInterval in ALLOWED_NOTIF_INTERVALS) rawInterval else 60
+        NotificationSettings(
+            dockerUpdatesEnabled = prefs.getBoolean(KEY_NOTIF_DOCKER, false),
+            dhcpNewDeviceEnabled = prefs.getBoolean(KEY_NOTIF_DHCP, false),
+            nodeDownEnabled = prefs.getBoolean(KEY_NOTIF_NODES, false),
+            intervalMinutes = interval,
+        )
+    }
+
+    fun saveNotificationSettings(settings: NotificationSettings) = synchronized(prefsLock) {
+        val interval = settings.intervalMinutes.coerceAtLeast(15)
+        prefs.edit {
+            putBoolean(KEY_NOTIF_DOCKER, settings.dockerUpdatesEnabled)
+            putBoolean(KEY_NOTIF_DHCP, settings.dhcpNewDeviceEnabled)
+            putBoolean(KEY_NOTIF_NODES, settings.nodeDownEnabled)
+            putInt(KEY_NOTIF_INTERVAL_MIN, interval)
+        }
+    }
+
+    fun isDhcpSeenInitialized(): Boolean = synchronized(prefsLock) {
+        prefs.getBoolean(KEY_DHCP_SEEN_INIT, false)
+    }
+
+    fun getKnownDhcpMacs(): Set<String> = synchronized(prefsLock) {
+        readStringSet(KEY_DHCP_KNOWN_MACS)
+    }
+
+    fun saveKnownDhcpMacs(macs: Set<String>) = synchronized(prefsLock) {
+        val arr = JSONArray()
+        macs.take(MAX_KNOWN_MACS).forEach { arr.put(it) }
+        prefs.edit {
+            putBoolean(KEY_DHCP_SEEN_INIT, true)
+            putString(KEY_DHCP_KNOWN_MACS, arr.toString())
+        }
+    }
+
+    fun getLastDockerCheckMs(): Long = synchronized(prefsLock) {
+        prefs.getLong(KEY_LAST_DOCKER_CHECK_MS, 0L)
+    }
+
+    fun saveLastDockerCheckMs(timestampMs: Long) = synchronized(prefsLock) {
+        prefs.edit { putLong(KEY_LAST_DOCKER_CHECK_MS, timestampMs) }
+    }
+
+    fun getNotifiedDockerDigests(): Map<String, String> = synchronized(prefsLock) {
+        val raw = prefs.getString(KEY_NOTIFIED_DOCKER_DIGESTS, "").orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k)
+                    if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveNotifiedDockerDigests(map: Map<String, String>) = synchronized(prefsLock) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit { putString(KEY_NOTIFIED_DOCKER_DIGESTS, obj.toString()) }
+    }
+
+    fun getOfflineNodes(): Set<String> = synchronized(prefsLock) {
+        readStringSet(KEY_OFFLINE_NODES)
+    }
+
+    fun saveOfflineNodes(nodes: Set<String>) = synchronized(prefsLock) {
+        val arr = JSONArray()
+        nodes.forEach { arr.put(it) }
+        prefs.edit { putString(KEY_OFFLINE_NODES, arr.toString()) }
+    }
+
+    private fun readStringSet(key: String): Set<String> {
+        val raw = prefs.getString(key, "").orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i).trim()
+                    if (item.isNotEmpty()) add(item)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
     private fun readSecret(keyName: String): String {
         val encoded = vaultPrefs.getString(keyName, "").orEmpty().trim()
         if (encoded.isEmpty()) return ""
@@ -279,6 +372,17 @@ class HomelabStore(context: Context) {
         private const val KEY_OPENWRT_USER = "openwrt_user"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_NOTIF_DOCKER = "notif_docker_updates"
+        private const val KEY_NOTIF_DHCP = "notif_dhcp_new"
+        private const val KEY_NOTIF_NODES = "notif_node_down"
+        private const val KEY_NOTIF_INTERVAL_MIN = "notif_interval_min"
+        private const val KEY_DHCP_SEEN_INIT = "dhcp_seen_initialized"
+        private const val KEY_DHCP_KNOWN_MACS = "dhcp_known_macs"
+        private const val KEY_LAST_DOCKER_CHECK_MS = "last_docker_check_ms"
+        private const val KEY_NOTIFIED_DOCKER_DIGESTS = "notified_docker_digests"
+        private const val KEY_OFFLINE_NODES = "offline_nodes"
+        private const val MAX_KNOWN_MACS = 500
+        private val ALLOWED_NOTIF_INTERVALS = setOf(15, 30, 60, 180, 360)
 
         private const val KEY_PORTAINER_API_KEY = "portainer_api_key"
         private const val KEY_PIHOLE_PASSWORD = "pihole_password"

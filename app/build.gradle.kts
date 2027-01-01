@@ -126,6 +126,7 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
 
     // Pure-Java SSH client + BouncyCastle lightweight API for Ed25519/Curve25519 OpenSSH keys on Android.
     implementation("com.github.mwiede:jsch:2.28.7")

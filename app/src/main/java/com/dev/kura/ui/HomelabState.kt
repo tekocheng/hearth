@@ -13,6 +13,7 @@ import com.dev.kura.data.model.GlancesSummary
 import com.dev.kura.data.model.HomelabSecrets
 import com.dev.kura.data.model.ImageUpdateInfo
 import com.dev.kura.data.model.NetworkHint
+import com.dev.kura.data.model.NotificationSettings
 import com.dev.kura.data.model.OpenWrtBoardInfo
 import com.dev.kura.data.model.OpenWrtDhcpPool
 import com.dev.kura.data.model.OpenWrtFirewallSnapshot
@@ -138,6 +139,7 @@ data class HomelabUiState(
     val secrets: HomelabSecrets = HomelabSecrets(),
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val dynamicColor: Boolean = false,
+    val notificationSettings: NotificationSettings = NotificationSettings(),
     val devices: List<DeviceReachability> = DeviceKind.entries.map {
         DeviceReachability(it, "", configured = false, online = false, detail = "URL not set")
     },
