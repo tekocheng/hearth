@@ -19,6 +19,12 @@ data class NotificationSettings(
         get() = dockerUpdatesEnabled || dhcpNewDeviceEnabled || nodeDownEnabled
 }
 
+data class AppLockSettings(
+    val enabled: Boolean = false,
+    val autoLockSeconds: Int = 0,
+    val blockScreenshots: Boolean = true,
+)
+
 enum class SshAuthMode(val label: String) {
     PASSWORD("Password"),
     OPENSSH_KEY("OpenSSH Key"),
@@ -77,7 +83,19 @@ data class DeviceEndpointConfig(
     val openWrtSshAuthMode: SshAuthMode = SshAuthMode.PASSWORD,
     val adGuardUsername: String = "",
     val openWrtUsername: String = "root",
-)
+) {
+    fun hasAnyEndpoint(): Boolean = listOf(
+        ontUrl,
+        switchUrl,
+        openWrtWebUrl,
+        openWrtUbusUrl,
+        armbianWebUrl,
+        glancesUrl,
+        portainerUrl,
+        piholeUrl,
+        adGuardUrl,
+    ).any { it.isNotBlank() }
+}
 
 enum class ImageUpdateStatus {
     UNKNOWN,

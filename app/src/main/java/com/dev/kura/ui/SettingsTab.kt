@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -63,9 +64,9 @@ fun SettingsTab(
     state: HomelabUiState,
     vm: HomelabViewModel,
 ) {
-    var draftConfig by remember(state.config) { mutableStateOf(state.config) }
-    var draftSecrets by remember(state.secrets) { mutableStateOf(state.secrets) }
-    var endpointIdText by remember(state.config.portainerEndpointId) {
+    var draftConfig by remember(state.settingsRevision) { mutableStateOf(state.config) }
+    var draftSecrets by remember(state.settingsRevision) { mutableStateOf(state.secrets) }
+    var endpointIdText by remember(state.settingsRevision) {
         mutableStateOf(state.config.portainerEndpointId?.toString().orEmpty())
     }
     var extraSubnet by remember { mutableStateOf("") }
@@ -145,6 +146,31 @@ fun SettingsTab(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
+        SectionLabel("Quick Setup")
+        OpsPanel {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Setup wizard", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Scan LAN, review URLs, add credentials, and enable alerts step by step.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OpsOutlinedButton(
+                    text = "Open",
+                    icon = Icons.Rounded.PlaylistAddCheck,
+                    onClick = vm::openSetupWizard,
+                )
+            }
+        }
+
         SectionLabel("LAN Auto-Discovery")
         OpsPanel(loading = state.scanning) {
             Column(
@@ -552,6 +578,102 @@ fun SettingsTab(
             }
         }
 
+        SectionLabel("Security & Lock")
+        OpsPanel {
+            val lock = state.appLockSettings
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("App lock", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Require biometrics or your device screen lock to open Hearth.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = lock.enabled,
+                        onCheckedChange = { enable ->
+                            val activity = AppLockHelper.findFragmentActivity(context)
+                            if (enable) {
+                                if (!AppLockHelper.canAuthenticate(context)) {
+                                    vm.postNotice("Set up biometrics or a screen lock in Android Settings first.")
+                                } else if (activity == null) {
+                                    vm.postNotice("Unable to open device authentication prompt.")
+                                } else {
+                                    AppLockHelper.authenticate(
+                                        activity = activity,
+                                        title = "Enable app lock",
+                                        subtitle = "Confirm your identity to lock Hearth.",
+                                        onSuccess = { vm.updateAppLockSettings(lock.copy(enabled = true)) },
+                                        onError = vm::postNotice,
+                                    )
+                                }
+                            } else {
+                                if (!AppLockHelper.canAuthenticate(context) || activity == null) {
+                                    vm.updateAppLockSettings(lock.copy(enabled = false))
+                                } else {
+                                    AppLockHelper.authenticate(
+                                        activity = activity,
+                                        title = "Disable app lock",
+                                        subtitle = "Confirm your identity to turn off Hearth app lock.",
+                                        onSuccess = { vm.updateAppLockSettings(lock.copy(enabled = false)) },
+                                        onError = vm::postNotice,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+                if (lock.enabled) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("Block screenshots & recents", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Sets FLAG_SECURE to hide server details from recents and screen capture.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = lock.blockScreenshots,
+                            onCheckedChange = { on -> vm.updateAppLockSettings(lock.copy(blockScreenshots = on)) },
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    Text(
+                        text = "Auto-lock after leaving app",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OpsSegmentedSwitch(
+                        items = listOf(0, 60, 300),
+                        selectedItem = if (lock.autoLockSeconds in listOf(0, 60, 300)) lock.autoLockSeconds else 0,
+                        labelOf = { sec ->
+                            when (sec) {
+                                0 -> "Now"
+                                60 -> "1m"
+                                else -> "5m"
+                            }
+                        },
+                        onSelect = { sec -> vm.updateAppLockSettings(lock.copy(autoLockSeconds = sec)) },
+                    )
+                }
+            }
+        }
+
         SectionLabel("Security & Notes")
         OpsPanel {
             Column(
@@ -697,7 +819,7 @@ private fun SshProfileForm(
 }
 
 @Composable
-private fun UrlField(
+internal fun UrlField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
@@ -716,7 +838,7 @@ private fun UrlField(
 }
 
 @Composable
-private fun SecretField(
+internal fun SecretField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,

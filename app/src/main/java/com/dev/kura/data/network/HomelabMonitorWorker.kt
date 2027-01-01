@@ -89,12 +89,16 @@ class HomelabMonitorWorker(
             try {
                 val openWrt = OpenWrtUbusClient()
                 val leases = openWrt.fetchDhcpLeases(cfg.openWrtUbusUrl, cfg.openWrtUsername, sec.openWrtPassword)
+                val initialized = store.isDhcpSeenInitialized()
                 val (newDevices, nextKnown) = diffNewDhcpDevices(
                     leases = leases,
                     knownMacs = store.getKnownDhcpMacs(),
-                    initialized = store.isDhcpSeenInitialized(),
+                    initialized = initialized,
                 )
-                store.saveKnownDhcpMacs(nextKnown)
+                // Do not seal an empty baseline on first run if OpenWrt returned no leases yet.
+                if (initialized || nextKnown.isNotEmpty()) {
+                    store.saveKnownDhcpMacs(nextKnown)
+                }
                 if (newDevices.isNotEmpty()) {
                     val title = if (newDevices.size == 1) {
                         "New DHCP device: ${newDevices[0].hostname}"
@@ -204,7 +208,9 @@ class HomelabMonitorWorker(
                 }
             }.awaitAll().toMap()
         }
-        store.saveLastDockerCheckMs(nowMs)
+        if (updates.values.any { it.status != ImageUpdateStatus.ERROR }) {
+            store.saveLastDockerCheckMs(nowMs)
+        }
         val (freshUpdates, nextNotified) = diffNewDockerUpdates(
             containers = containers,
             updates = updates,

@@ -3,6 +3,7 @@ package com.dev.kura.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dev.kura.data.model.AppLockSettings
 import com.dev.kura.data.model.DeviceEndpointConfig
 import com.dev.kura.data.model.DeviceKind
 import com.dev.kura.data.model.DiscoveryCandidate
@@ -60,12 +61,17 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingSshTestKey: String? = null
     private var pendingSshTestArgs: Pair<DeviceEndpointConfig, HomelabSecrets>? = null
     private var scanJob: Job? = null
+    private var dockerJob: Job? = null
     private var deployingPollJob: Job? = null
     private var deployingPollCount: Int = 0
+    private var appBackgroundedAtMs: Long = 0L
+
+    private val initialConfig = store.getConfig()
+    private val initialLockSettings = store.getAppLockSettings()
 
     private val _uiState = MutableStateFlow(
         HomelabUiState(
-            config = store.getConfig(),
+            config = initialConfig,
             secrets = store.getSecrets(),
             sshKnownHosts = store.getKnownHosts(),
             sshHistory = store.getSshHistory(),
@@ -73,6 +79,9 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             themePreference = store.getThemePreference(),
             dynamicColor = store.isDynamicColorEnabled(),
             notificationSettings = store.getNotificationSettings(),
+            appLockSettings = initialLockSettings,
+            isAppLocked = initialLockSettings.enabled,
+            showSetupWizard = !store.hasCompletedWizard() && !initialConfig.hasAnyEndpoint(),
         ),
     )
     val uiState: StateFlow<HomelabUiState> = _uiState.asStateFlow()
@@ -129,6 +138,69 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
         HomelabMonitorScheduler.syncSchedule(getApplication(), settings)
     }
 
+    fun onAppBackground(nowMs: Long) {
+        if (_uiState.value.appLockSettings.enabled && !_uiState.value.isAppLocked) {
+            appBackgroundedAtMs = nowMs
+        }
+    }
+
+    fun onAppForeground(nowMs: Long) {
+        val lock = _uiState.value.appLockSettings
+        val relock = AppLockHelper.shouldRelock(
+            enabled = lock.enabled,
+            backgroundedAtMs = appBackgroundedAtMs,
+            nowMs = nowMs,
+            autoLockSeconds = lock.autoLockSeconds,
+        )
+        appBackgroundedAtMs = 0L
+        if (relock) {
+            _uiState.update { it.copy(isAppLocked = true, appLockError = null) }
+        }
+    }
+
+    fun unlockApp() {
+        appBackgroundedAtMs = 0L
+        _uiState.update { it.copy(isAppLocked = false, appLockError = null) }
+    }
+
+    fun setAppLockError(message: String?) {
+        _uiState.update { it.copy(appLockError = message) }
+    }
+
+    fun updateAppLockSettings(settings: AppLockSettings) {
+        store.saveAppLockSettings(settings)
+        if (!settings.enabled) appBackgroundedAtMs = 0L
+        _uiState.update {
+            it.copy(
+                appLockSettings = settings,
+                isAppLocked = if (settings.enabled) it.isAppLocked else false,
+                appLockError = if (settings.enabled) it.appLockError else null,
+            )
+        }
+    }
+
+    fun openSetupWizard() {
+        _uiState.update { it.copy(showSetupWizard = true) }
+    }
+
+    fun dismissSetupWizard(markCompleted: Boolean = true) {
+        cancelLanScan()
+        if (markCompleted) store.setCompletedWizard(true)
+        _uiState.update { it.copy(showSetupWizard = false) }
+    }
+
+    fun completeSetupWizard(
+        config: DeviceEndpointConfig,
+        secrets: HomelabSecrets,
+        notifications: NotificationSettings,
+    ) {
+        cancelLanScan()
+        store.setCompletedWizard(true)
+        updateNotificationSettings(notifications)
+        _uiState.update { it.copy(showSetupWizard = false) }
+        saveSettings(config, secrets)
+    }
+
     fun setDockerViewMode(mode: DockerViewMode) {
         _uiState.update { it.copy(dockerViewMode = mode) }
     }
@@ -157,6 +229,8 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectPortainerEndpoint(endpointId: Int) {
+        dockerJob?.cancel()
+        dockerJob = null
         deployingPollJob?.cancel()
         deployingPollJob = null
         deployingPollCount = 0
@@ -179,7 +253,11 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveSettings(config: DeviceEndpointConfig, secrets: HomelabSecrets) {
-        val prevPiholeUrl = _uiState.value.config.piholeUrl
+        val prevConfig = _uiState.value.config
+        val prevSecrets = _uiState.value.secrets
+        val prevPiholeUrl = prevConfig.piholeUrl
+        val portainerTargetChanged = prevConfig.portainerUrl.trim() != config.portainerUrl.trim() ||
+            prevSecrets.portainerApiKey != secrets.portainerApiKey
         store.saveConfig(config)
         val vaultOk = store.saveSecrets(secrets)
         openWrt.clearSession()
@@ -190,11 +268,19 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { pihole.deleteRawSession(prevPiholeUrl, prevPiholeSession.first, prevPiholeSession.second) }
             }
         }
+        if (portainerTargetChanged) {
+            dockerJob?.cancel()
+            dockerJob = null
+            deployingPollJob?.cancel()
+            deployingPollJob = null
+            deployingPollCount = 0
+        }
         _uiState.update {
-            it.copy(
+            val base = it.copy(
                 config = config,
                 secrets = secrets,
                 activeEndpointId = config.portainerEndpointId,
+                settingsRevision = it.settingsRevision + 1,
                 testResults = emptyMap(),
                 noticeMessage = if (vaultOk) {
                     "Settings saved. Secrets encrypted in Android Keystore."
@@ -202,6 +288,20 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
                     "URLs saved, but encrypting secrets in Android Keystore failed."
                 },
             )
+            if (portainerTargetChanged) {
+                base.copy(
+                    endpoints = emptyList(),
+                    stacks = emptyList(),
+                    containers = emptyList(),
+                    diskSummary = null,
+                    imageUpdates = emptyMap(),
+                    stacksError = null,
+                    dockerError = null,
+                    updateCheckStatus = "",
+                )
+            } else {
+                base
+            }
         }
         refreshAll()
     }
@@ -216,27 +316,39 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
         refreshOpenWrtOverview()
     }
 
+    private fun <T> launchRefresh(
+        setLoading: (HomelabUiState) -> HomelabUiState,
+        onSuccess: (HomelabUiState, T) -> HomelabUiState,
+        onFailure: (HomelabUiState, String) -> HomelabUiState,
+        fallbackError: String,
+        block: suspend () -> T,
+    ) {
+        viewModelScope.launch {
+            _uiState.update(setLoading)
+            try {
+                val result = block()
+                _uiState.update { onSuccess(it, result) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { onFailure(it, err.message ?: fallbackError) }
+            }
+        }
+    }
+
     fun refreshGlances() {
         val url = _uiState.value.config.glancesUrl
         if (url.isBlank()) {
             _uiState.update { it.copy(glances = null, glancesLoading = false, glancesError = null) }
             return
         }
-        viewModelScope.launch {
-            _uiState.update { it.copy(glancesLoading = true, glancesError = null) }
-            try {
-                val summary = glancesClient.fetchSummary(url)
-                _uiState.update { it.copy(glances = summary, glancesLoading = false, glancesError = null) }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        glancesLoading = false,
-                        glancesError = err.message ?: "Failed to reach Glances.",
-                    )
-                }
-            }
+        launchRefresh(
+            setLoading = { it.copy(glancesLoading = true, glancesError = null) },
+            onSuccess = { cur, summary -> cur.copy(glances = summary, glancesLoading = false, glancesError = null) },
+            onFailure = { cur, msg -> cur.copy(glancesLoading = false, glancesError = msg) },
+            fallbackError = "Failed to reach Glances.",
+        ) {
+            glancesClient.fetchSummary(url)
         }
     }
 
@@ -336,6 +448,8 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshDocker() {
+        dockerJob?.cancel()
+        dockerJob = null
         val cfg = _uiState.value.config
         val sec = _uiState.value.secrets
         if (cfg.portainerUrl.isBlank() || sec.portainerApiKey.isBlank()) {
@@ -351,7 +465,7 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        viewModelScope.launch {
+        dockerJob = viewModelScope.launch {
             _uiState.update { it.copy(dockerLoading = true, dockerError = null, stacksError = null) }
             try {
                 val eps = portainer.fetchEndpoints(cfg.portainerUrl, sec.portainerApiKey)
@@ -412,21 +526,13 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             _uiState.update { it.copy(pihole = null, piholeLoading = false, piholeError = null) }
             return
         }
-        viewModelScope.launch {
-            _uiState.update { it.copy(piholeLoading = true, piholeError = null) }
-            try {
-                val summary = pihole.fetchSummary(cfg.piholeUrl, sec.piholePassword)
-                _uiState.update { it.copy(pihole = summary, piholeLoading = false, piholeError = null) }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        piholeLoading = false,
-                        piholeError = err.message ?: "Failed to reach Pi-hole v6.",
-                    )
-                }
-            }
+        launchRefresh(
+            setLoading = { it.copy(piholeLoading = true, piholeError = null) },
+            onSuccess = { cur, summary -> cur.copy(pihole = summary, piholeLoading = false, piholeError = null) },
+            onFailure = { cur, msg -> cur.copy(piholeLoading = false, piholeError = msg) },
+            fallbackError = "Failed to reach Pi-hole v6.",
+        ) {
+            pihole.fetchSummary(cfg.piholeUrl, sec.piholePassword)
         }
     }
 
@@ -437,21 +543,13 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             _uiState.update { it.copy(adGuard = null, adGuardLoading = false, adGuardError = null) }
             return
         }
-        viewModelScope.launch {
-            _uiState.update { it.copy(adGuardLoading = true, adGuardError = null) }
-            try {
-                val summary = adGuard.fetchSummary(cfg.adGuardUrl, cfg.adGuardUsername, sec.adGuardPassword)
-                _uiState.update { it.copy(adGuard = summary, adGuardLoading = false, adGuardError = null) }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        adGuardLoading = false,
-                        adGuardError = err.message ?: "Failed to reach AdGuard Home.",
-                    )
-                }
-            }
+        launchRefresh(
+            setLoading = { it.copy(adGuardLoading = true, adGuardError = null) },
+            onSuccess = { cur, summary -> cur.copy(adGuard = summary, adGuardLoading = false, adGuardError = null) },
+            onFailure = { cur, msg -> cur.copy(adGuardLoading = false, adGuardError = msg) },
+            fallbackError = "Failed to reach AdGuard Home.",
+        ) {
+            adGuard.fetchSummary(cfg.adGuardUrl, cfg.adGuardUsername, sec.adGuardPassword)
         }
     }
 
@@ -462,21 +560,13 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             _uiState.update { it.copy(dhcpLeases = emptyList(), dhcpLoading = false, dhcpError = null) }
             return
         }
-        viewModelScope.launch {
-            _uiState.update { it.copy(dhcpLoading = true, dhcpError = null) }
-            try {
-                val leases = openWrt.fetchDhcpLeases(cfg.openWrtUbusUrl, cfg.openWrtUsername, sec.openWrtPassword)
-                _uiState.update { it.copy(dhcpLeases = leases, dhcpLoading = false, dhcpError = null) }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        dhcpLoading = false,
-                        dhcpError = err.message ?: "Failed to load DHCP leases from OpenWrt.",
-                    )
-                }
-            }
+        launchRefresh(
+            setLoading = { it.copy(dhcpLoading = true, dhcpError = null) },
+            onSuccess = { cur, leases -> cur.copy(dhcpLeases = leases, dhcpLoading = false, dhcpError = null) },
+            onFailure = { cur, msg -> cur.copy(dhcpLoading = false, dhcpError = msg) },
+            fallbackError = "Failed to load DHCP leases from OpenWrt.",
+        ) {
+            openWrt.fetchDhcpLeases(cfg.openWrtUbusUrl, cfg.openWrtUsername, sec.openWrtPassword)
         }
     }
 
@@ -1127,34 +1217,50 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
         ContainerPowerAction.RESTART -> "restarted"
     }
 
+    private fun runPowerAction(
+        setBusy: (HomelabUiState, Boolean) -> HomelabUiState,
+        startMessage: String,
+        fallbackError: String,
+        successMessage: String,
+        resetDeployingPoll: Boolean = false,
+        block: suspend () -> Unit,
+    ) {
+        viewModelScope.launch {
+            _uiState.update { setBusy(it, true).copy(noticeMessage = startMessage) }
+            try {
+                block()
+                postNotice(successMessage)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                postNotice(err.message ?: fallbackError)
+            } finally {
+                _uiState.update { setBusy(it, false) }
+            }
+            if (resetDeployingPoll) deployingPollCount = 0
+            refreshDocker()
+        }
+    }
+
     private fun executeContainerAction(container: DockerContainerItem, action: ContainerPowerAction) {
         val state = _uiState.value
         val epId = state.activeEndpointId ?: return
         if (container.id in state.busyContainerIds) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    busyContainerIds = it.busyContainerIds + container.id,
-                    noticeMessage = "${actionGerund(action)} ${container.name}...",
-                )
-            }
-            try {
-                portainer.performAction(
-                    state.config.portainerUrl,
-                    state.secrets.portainerApiKey,
-                    epId,
-                    container.id,
-                    action,
-                )
-                postNotice("${container.name}: ${actionPast(action)}.")
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                postNotice(err.message ?: "Failed to run container action.")
-            } finally {
-                _uiState.update { it.copy(busyContainerIds = it.busyContainerIds - container.id) }
-            }
-            refreshDocker()
+        runPowerAction(
+            setBusy = { cur, busy ->
+                cur.copy(busyContainerIds = if (busy) cur.busyContainerIds + container.id else cur.busyContainerIds - container.id)
+            },
+            startMessage = "${actionGerund(action)} ${container.name}...",
+            fallbackError = "Failed to run container action.",
+            successMessage = "${container.name}: ${actionPast(action)}.",
+        ) {
+            portainer.performAction(
+                state.config.portainerUrl,
+                state.secrets.portainerApiKey,
+                epId,
+                container.id,
+                action,
+            )
         }
     }
 
@@ -1162,31 +1268,22 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
         val state = _uiState.value
         val epId = state.activeEndpointId ?: return
         if (stack.id in state.busyStackIds) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    busyStackIds = it.busyStackIds + stack.id,
-                    noticeMessage = "${actionGerund(action)} stack ${stack.name}...",
-                )
-            }
-            try {
-                portainer.performStackAction(
-                    state.config.portainerUrl,
-                    state.secrets.portainerApiKey,
-                    epId,
-                    stack.id,
-                    action,
-                )
-                postNotice("Stack ${stack.name}: ${action.path} requested, checking status...")
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                postNotice(err.message ?: "Failed to run stack action.")
-            } finally {
-                _uiState.update { it.copy(busyStackIds = it.busyStackIds - stack.id) }
-            }
-            deployingPollCount = 0
-            refreshDocker()
+        runPowerAction(
+            setBusy = { cur, busy ->
+                cur.copy(busyStackIds = if (busy) cur.busyStackIds + stack.id else cur.busyStackIds - stack.id)
+            },
+            startMessage = "${actionGerund(action)} stack ${stack.name}...",
+            fallbackError = "Failed to run stack action.",
+            successMessage = "Stack ${stack.name}: ${action.path} requested, checking status...",
+            resetDeployingPoll = true,
+        ) {
+            portainer.performStackAction(
+                state.config.portainerUrl,
+                state.secrets.portainerApiKey,
+                epId,
+                stack.id,
+                action,
+            )
         }
     }
 
@@ -1209,6 +1306,7 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         scanJob?.cancel()
+        dockerJob?.cancel()
         deployingPollJob?.cancel()
         // Keep SshSessionHub alive across Activity/ViewModel recreation; user disconnects explicitly or via notification.
     }

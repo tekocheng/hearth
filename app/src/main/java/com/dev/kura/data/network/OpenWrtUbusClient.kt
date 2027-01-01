@@ -154,8 +154,8 @@ class OpenWrtUbusClient(
         customDnsRaw: String,
     ): String = withContext(Dispatchers.IO) {
         if (pool.sectionName.isBlank()) throw IOException("DHCP section name is empty.")
-        if (start !in 1..254) throw IOException("DHCP start offset must be between 1 and 254.")
-        if (limit !in 1..254) throw IOException("DHCP limit must be between 1 and 254.")
+        if (start !in 1..65535) throw IOException("DHCP start offset must be between 1 and 65535.")
+        if (limit !in 1..65535) throw IOException("DHCP limit must be between 1 and 65535.")
         val cleanLease = leaseTime.trim().lowercase(Locale.ROOT)
         if (!LEASE_TIME_REGEX.matches(cleanLease)) {
             throw IOException("Invalid lease time (example: 12h, 24h, 1d, 30m, or infinite).")
@@ -460,8 +460,8 @@ class OpenWrtUbusClient(
                     sectionName = section,
                     interfaceName = iface,
                     enabled = obj["ignore"]?.jsonPrimitive?.contentOrNull != "1",
-                    start = obj["start"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.coerceIn(1, 254) ?: 100,
-                    limit = obj["limit"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.coerceIn(1, 254) ?: 150,
+                    start = obj["start"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.coerceIn(1, 65535) ?: 100,
+                    limit = obj["limit"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.coerceIn(1, 65535) ?: 150,
                     leaseTime = obj["leasetime"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "12h" },
                     customDns = dnsList,
                     rawDhcpOptions = rawOptions,

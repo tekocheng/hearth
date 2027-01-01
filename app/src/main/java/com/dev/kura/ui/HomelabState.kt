@@ -1,6 +1,7 @@
 package com.dev.kura.ui
 
 import com.dev.kura.data.model.AdGuardSummary
+import com.dev.kura.data.model.AppLockSettings
 import com.dev.kura.data.model.DeviceEndpointConfig
 import com.dev.kura.data.model.DeviceKind
 import com.dev.kura.data.model.DeviceReachability
@@ -140,6 +141,11 @@ data class HomelabUiState(
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val dynamicColor: Boolean = false,
     val notificationSettings: NotificationSettings = NotificationSettings(),
+    val appLockSettings: AppLockSettings = AppLockSettings(),
+    val isAppLocked: Boolean = false,
+    val appLockError: String? = null,
+    val showSetupWizard: Boolean = false,
+    val settingsRevision: Int = 0,
     val devices: List<DeviceReachability> = DeviceKind.entries.map {
         DeviceReachability(it, "", configured = false, online = false, detail = "URL not set")
     },

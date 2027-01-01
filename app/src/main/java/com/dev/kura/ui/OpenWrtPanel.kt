@@ -298,7 +298,7 @@ fun OpenWrtPanel(
                                         color = if (pool.enabled) sem.ok else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                val endOffset = (pool.start + pool.limit - 1).coerceAtMost(254)
+                                val endOffset = pool.start + pool.limit - 1
                                 val dnsLabel = pool.customDns.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "default"
                                 Text(
                                     text = "Pool .${pool.start}-.$endOffset · lease ${pool.leaseTime} · DNS $dnsLabel",
@@ -635,8 +635,8 @@ private fun DhcpPoolEditSheet(
         }.isSuccess
     }
     val rangeOverflow = startVal != null && limitVal != null && startVal + limitVal - 1 > 254
-    val isValid = startVal != null && startVal in 1..254 &&
-        limitVal != null && limitVal in 1..254 &&
+    val isValid = startVal != null && startVal in 1..65535 &&
+        limitVal != null && limitVal in 1..65535 &&
         leaseOk && dnsValid
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -676,7 +676,7 @@ private fun DhcpPoolEditSheet(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
                     label = { Text("Start") },
-                    isError = startText.isNotBlank() && (startVal == null || startVal !in 1..254),
+                    isError = startText.isNotBlank() && (startVal == null || startVal !in 1..65535),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                 )
@@ -686,7 +686,7 @@ private fun DhcpPoolEditSheet(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
                     label = { Text("Limit") },
-                    isError = limitText.isNotBlank() && (limitVal == null || limitVal !in 1..254),
+                    isError = limitText.isNotBlank() && (limitVal == null || limitVal !in 1..65535),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                 )

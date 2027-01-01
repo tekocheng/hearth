@@ -1097,6 +1097,35 @@ class HomelabCoreTest {
         val (nAllDown, offKept) = com.dev.kura.data.network.HomelabMonitorWorker.diffOfflineTransitions(listOf(openWrtDown, armbianDown), off1)
         assertTrue(nAllDown.isEmpty())
         assertEquals(off1, offKept)
+
+        // Empty first-run lease list must stay empty so baseline does not seal before OpenWrt reports leases.
+        val (emptyFirstAlert, emptyFirstKnown) = com.dev.kura.data.network.HomelabMonitorWorker.diffNewDhcpDevices(
+            leases = emptyList(),
+            knownMacs = emptySet(),
+            initialized = false,
+        )
+        assertTrue(emptyFirstAlert.isEmpty())
+        assertTrue(emptyFirstKnown.isEmpty())
+    }
+
+    @Test
+    fun appLockWizardAndLargeDhcpPoolLogicWork() {
+        assertFalse(com.dev.kura.ui.AppLockHelper.shouldRelock(enabled = false, backgroundedAtMs = 100L, nowMs = 500_000L, autoLockSeconds = 0))
+        assertFalse(com.dev.kura.ui.AppLockHelper.shouldRelock(enabled = true, backgroundedAtMs = 0L, nowMs = 500_000L, autoLockSeconds = 0))
+        assertTrue(com.dev.kura.ui.AppLockHelper.shouldRelock(enabled = true, backgroundedAtMs = 1_000L, nowMs = 1_001L, autoLockSeconds = 0))
+        assertFalse(com.dev.kura.ui.AppLockHelper.shouldRelock(enabled = true, backgroundedAtMs = 1_000L, nowMs = 60_999L, autoLockSeconds = 60))
+        assertTrue(com.dev.kura.ui.AppLockHelper.shouldRelock(enabled = true, backgroundedAtMs = 1_000L, nowMs = 61_000L, autoLockSeconds = 60))
+        assertTrue(com.dev.kura.ui.AppLockHelper.shouldRelock(enabled = true, backgroundedAtMs = 5_000L, nowMs = 4_000L, autoLockSeconds = 60))
+
+        assertFalse(com.dev.kura.data.model.DeviceEndpointConfig().hasAnyEndpoint())
+        assertTrue(com.dev.kura.data.model.DeviceEndpointConfig(piholeUrl = "http://192.168.1.10:8080").hasAnyEndpoint())
+
+        val largePoolJson = LabHttp.json.parseToJsonElement(
+            """{"values":{"lan":{".type":"dhcp",".name":"lan","interface":"lan","start":"10","limit":"500","leasetime":"12h"}}}""",
+        ).jsonObject
+        val largePools = OpenWrtUbusClient.parseDhcpPools(largePoolJson)
+        assertEquals(1, largePools.size)
+        assertEquals(500, largePools[0].limit)
     }
 
     private open class FakeHttpUrlConnection(

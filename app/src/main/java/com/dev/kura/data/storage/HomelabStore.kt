@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.core.content.edit
+import com.dev.kura.data.model.AppLockSettings
 import com.dev.kura.data.model.DeviceEndpointConfig
 import com.dev.kura.data.model.HomelabSecrets
 import com.dev.kura.data.model.NotificationSettings
@@ -30,8 +31,6 @@ class HomelabStore(context: Context) {
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val vaultPrefs: SharedPreferences =
         appContext.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
-    private val vaultLock = Any()
-    private val prefsLock = Any()
 
     fun getConfig(): DeviceEndpointConfig = DeviceEndpointConfig(
         ontUrl = prefs.getString(KEY_ONT_URL, "").orEmpty().trim(),
@@ -261,6 +260,32 @@ class HomelabStore(context: Context) {
         prefs.edit { putString(KEY_OFFLINE_NODES, arr.toString()) }
     }
 
+    fun getAppLockSettings(): AppLockSettings = synchronized(prefsLock) {
+        val rawDelay = prefs.getInt(KEY_LOCK_AUTO_SECONDS, 0)
+        val delay = if (rawDelay in ALLOWED_LOCK_DELAYS) rawDelay else 0
+        AppLockSettings(
+            enabled = prefs.getBoolean(KEY_LOCK_ENABLED, false),
+            autoLockSeconds = delay,
+            blockScreenshots = prefs.getBoolean(KEY_LOCK_BLOCK_SCREENSHOTS, true),
+        )
+    }
+
+    fun saveAppLockSettings(settings: AppLockSettings) = synchronized(prefsLock) {
+        prefs.edit {
+            putBoolean(KEY_LOCK_ENABLED, settings.enabled)
+            putInt(KEY_LOCK_AUTO_SECONDS, if (settings.autoLockSeconds in ALLOWED_LOCK_DELAYS) settings.autoLockSeconds else 0)
+            putBoolean(KEY_LOCK_BLOCK_SCREENSHOTS, settings.blockScreenshots)
+        }
+    }
+
+    fun hasCompletedWizard(): Boolean = synchronized(prefsLock) {
+        prefs.getBoolean(KEY_WIZARD_COMPLETED, false)
+    }
+
+    fun setCompletedWizard(completed: Boolean) = synchronized(prefsLock) {
+        prefs.edit { putBoolean(KEY_WIZARD_COMPLETED, completed) }
+    }
+
     private fun readStringSet(key: String): Set<String> {
         val raw = prefs.getString(key, "").orEmpty()
         if (raw.isBlank()) return emptySet()
@@ -345,6 +370,10 @@ class HomelabStore(context: Context) {
     }
 
     companion object {
+        // Shared across ViewModel and WorkManager store instances so prefs/vault writes serialize properly.
+        private val vaultLock = Any()
+        private val prefsLock = Any()
+
         private const val PREFS_NAME = "kura_prefs"
         private const val VAULT_PREFS_NAME = "kura_vault"
         private const val KEY_ALIAS = "kura_vault_key_v1"
@@ -381,8 +410,13 @@ class HomelabStore(context: Context) {
         private const val KEY_LAST_DOCKER_CHECK_MS = "last_docker_check_ms"
         private const val KEY_NOTIFIED_DOCKER_DIGESTS = "notified_docker_digests"
         private const val KEY_OFFLINE_NODES = "offline_nodes"
+        private const val KEY_LOCK_ENABLED = "app_lock_enabled"
+        private const val KEY_LOCK_AUTO_SECONDS = "app_lock_auto_seconds"
+        private const val KEY_LOCK_BLOCK_SCREENSHOTS = "app_lock_block_screenshots"
+        private const val KEY_WIZARD_COMPLETED = "setup_wizard_completed"
         private const val MAX_KNOWN_MACS = 500
         private val ALLOWED_NOTIF_INTERVALS = setOf(15, 30, 60, 180, 360)
+        private val ALLOWED_LOCK_DELAYS = setOf(0, 60, 300)
 
         private const val KEY_PORTAINER_API_KEY = "portainer_api_key"
         private const val KEY_PIHOLE_PASSWORD = "pihole_password"

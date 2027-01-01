@@ -142,7 +142,7 @@ jobs:
           echo "sha_path=$STAGE_DIR/${APK_NAME}.sha256" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hearth-release-apk
           path: ${{ runner.temp }}/release-assets/*

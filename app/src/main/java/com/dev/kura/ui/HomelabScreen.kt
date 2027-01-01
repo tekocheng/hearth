@@ -70,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -77,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -98,6 +100,7 @@ import com.dev.kura.BuildConfig
 import com.dev.kura.R
 import com.dev.kura.ui.theme.LocalLabSemanticColors
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -123,6 +126,7 @@ fun HomelabRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     val pagerState = rememberPagerState(initialPage = state.selectedTab) { NAV_DESTS.size }
     val jumpAlpha = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(state.noticeMessage) {
         val msg = state.noticeMessage ?: return@LaunchedEffect
@@ -170,7 +174,7 @@ fun HomelabRoot(
         }
     }
     val isTerminalHeaderHidden = terminalBlend > 0.5f
-    val rootBg = lerp(MaterialTheme.colorScheme.background, TERM_CHROME_BG, terminalBlend)
+    val baseBg = MaterialTheme.colorScheme.background
     val density = LocalDensity.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
@@ -180,7 +184,13 @@ fun HomelabRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(rootBg),
+                // Blend root backdrop in draw phase so horizontal swipes never recompose the screen shell.
+                .drawBehind {
+                    val pos = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                        .coerceIn(0f, NAV_DESTS.lastIndex.toFloat())
+                    val blend = (1f - abs(pos - 3f)).coerceIn(0f, 1f)
+                    drawRect(lerp(baseBg, TERM_CHROME_BG, blend))
+                },
         ) {
             Column(
                 modifier = Modifier
@@ -318,7 +328,25 @@ fun HomelabRoot(
                     pagerState = pagerState,
                     terminalBlend = terminalBlend,
                     sshConnected = state.sshTerminal.connected,
-                    onSelect = vm::selectTab,
+                    onSelect = { target ->
+                        vm.selectTab(target)
+                        // Scroll directly from tap handler so mid-fling taps override instead of being dropped.
+                        scope.launch {
+                            if (abs(pagerState.currentPage - target) == 1) {
+                                pagerState.animateScrollToPage(
+                                    page = target,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                                )
+                            } else if (pagerState.currentPage != target) {
+                                jumpAlpha.snapTo(0.76f)
+                                pagerState.scrollToPage(target)
+                                jumpAlpha.animateTo(1f, tween(durationMillis = 160, easing = FastOutSlowInEasing))
+                            }
+                        }
+                    },
                 )
             }
         }
@@ -351,6 +379,14 @@ fun HomelabRoot(
             pending = trust,
             onDismiss = vm::dismissSshTrustDialog,
             onTrust = vm::trustAndContinueSsh,
+        )
+    }
+
+    if (state.showSetupWizard) {
+        SetupWizardSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { vm.dismissSetupWizard(markCompleted = true) },
         )
     }
 }

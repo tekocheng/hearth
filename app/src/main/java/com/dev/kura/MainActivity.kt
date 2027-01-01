@@ -2,21 +2,28 @@ package com.dev.kura
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import com.dev.kura.data.model.ThemePreference
 import com.dev.kura.data.network.SshKeepAliveService
+import com.dev.kura.ui.AppLockHelper
+import com.dev.kura.ui.AppLockOverlay
 import com.dev.kura.ui.HomelabRoot
 import com.dev.kura.ui.HomelabViewModel
 import com.dev.kura.ui.theme.HomelabTheme
 
-class MainActivity : ComponentActivity() {
+// FragmentActivity is required by androidx.biometric.BiometricPrompt.
+class MainActivity : FragmentActivity() {
     private val vm: HomelabViewModel by viewModels()
+    private var autoPromptedForLock = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,18 +36,77 @@ class MainActivity : ComponentActivity() {
                 ThemePreference.LIGHT -> false
                 ThemePreference.DARK -> true
             }
+            val blockWindow = state.appLockSettings.enabled && state.appLockSettings.blockScreenshots
+            LaunchedEffect(blockWindow) {
+                if (blockWindow) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             HomelabTheme(
                 darkTheme = darkTheme,
                 dynamicColor = state.dynamicColor,
             ) {
-                HomelabRoot(state = state, vm = vm)
+                if (state.isAppLocked) {
+                    AppLockOverlay(
+                        errorMessage = state.appLockError,
+                        onUnlock = ::promptUnlock,
+                    )
+                } else {
+                    HomelabRoot(state = state, vm = vm)
+                }
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        vm.onAppForeground(AppLockHelper.elapsedRealtimeMs())
+        if (vm.uiState.value.isAppLocked && !autoPromptedForLock && !AppLockHelper.isAuthInFlight) {
+            autoPromptedForLock = true
+            // Post until the decor view attaches so cold-start BiometricPrompt always has a focused window.
+            window.decorView.post {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                    vm.uiState.value.isAppLocked &&
+                    !AppLockHelper.isAuthInFlight
+                ) {
+                    promptUnlock()
+                }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !AppLockHelper.isAuthInFlight) {
+            vm.onAppBackground(AppLockHelper.elapsedRealtimeMs())
+            autoPromptedForLock = false
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleNotificationIntent(intent)
+    }
+
+    private fun promptUnlock() {
+        if (AppLockHelper.isAuthInFlight) return
+        AppLockHelper.authenticate(
+            activity = this,
+            title = "Unlock Hearth",
+            subtitle = "Confirm your identity to access your servers.",
+            onSuccess = {
+                autoPromptedForLock = false
+                vm.unlockApp()
+            },
+            onError = { message ->
+                vm.setAppLockError(message)
+            },
+            onCanceled = {
+                vm.setAppLockError(null)
+            },
+        )
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
