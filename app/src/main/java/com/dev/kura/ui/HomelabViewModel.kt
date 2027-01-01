@@ -1,6 +1,8 @@
 package com.dev.kura.ui
 
 import android.app.Application
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dev.kura.data.model.AppLockSettings
@@ -36,7 +38,10 @@ import com.dev.kura.data.network.ReachabilityChecker
 import com.dev.kura.data.network.RegistryUpdateChecker
 import com.dev.kura.data.network.SshHostKeyCheck
 import com.dev.kura.data.network.SshSessionHub
+import com.dev.kura.data.storage.HomelabBackupCodec
+import com.dev.kura.data.storage.HomelabBackupData
 import com.dev.kura.data.storage.HomelabStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -48,6 +53,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
@@ -173,6 +179,119 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
         val snapped = kotlin.math.round(clamped * 2f) / 2f
         store.setTerminalFontSizeSp(snapped)
         _uiState.update { it.copy(terminalFontSizeSp = snapped) }
+    }
+
+    fun exportBackup(resolver: ContentResolver, uri: Uri, passphrase: String) {
+        if (_uiState.value.backupBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(backupBusy = true) }
+            try {
+                val byteCount = withContext(Dispatchers.IO) {
+                    val data = HomelabBackupData(
+                        config = store.getConfig(),
+                        secrets = store.getSecrets(),
+                        themePreference = store.getThemePreference(),
+                        dynamicColor = store.isDynamicColorEnabled(),
+                        terminalFontSizeSp = store.getTerminalFontSizeSp(),
+                        notificationSettings = store.getNotificationSettings(),
+                        appLockSettings = store.getAppLockSettings(),
+                        knownHosts = store.getKnownHosts(),
+                        sshHistory = store.getSshHistory(),
+                    )
+                    val encrypted = HomelabBackupCodec.encryptBackup(data, passphrase)
+                    val out = resolver.openOutputStream(uri, "wt")
+                        ?: throw java.io.IOException("Unable to open destination file for writing.")
+                    out.use { it.write(encrypted) }
+                    encrypted.size
+                }
+                val kb = ((byteCount + 1023) / 1024).coerceAtLeast(1)
+                postNotice("Encrypted backup saved ($kb KB). Keep your passphrase safe.")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                postNotice(err.message ?: "Failed to export backup.")
+            } finally {
+                _uiState.update { it.copy(backupBusy = false) }
+            }
+        }
+    }
+
+    fun restoreBackup(resolver: ContentResolver, uri: Uri, passphrase: String) {
+        if (_uiState.value.backupBusy) return
+        val prevPiholeUrl = _uiState.value.config.piholeUrl
+        viewModelScope.launch {
+            _uiState.update { it.copy(backupBusy = true) }
+            try {
+                val (restored, vaultOk) = withContext(Dispatchers.IO) {
+                    val raw = resolver.openInputStream(uri)?.use { stream ->
+                        LabHttp.readBytesWithLimit(stream, HomelabBackupCodec.MAX_BACKUP_BYTES.toLong(), "Backup file")
+                    } ?: throw java.io.IOException("Unable to open selected backup file.")
+                    val data = HomelabBackupCodec.decryptBackup(raw, passphrase)
+                    store.saveConfig(data.config)
+                    val savedVault = store.saveSecrets(data.secrets)
+                    store.setThemePreference(data.themePreference)
+                    store.setDynamicColorEnabled(data.dynamicColor)
+                    store.setTerminalFontSizeSp(data.terminalFontSizeSp)
+                    store.saveNotificationSettings(data.notificationSettings)
+                    store.saveAppLockSettings(data.appLockSettings)
+                    store.saveKnownHosts(data.knownHosts)
+                    store.saveSshHistory(data.sshHistory)
+                    if (data.config.hasAnyEndpoint()) {
+                        store.setCompletedWizard(true)
+                    }
+                    data to savedVault
+                }
+                openWrt.clearSession()
+                val prevPiholeSession = pihole.invalidateSessionSync()
+                if (prevPiholeSession != null && prevPiholeUrl.isNotBlank()) {
+                    viewModelScope.launch {
+                        runCatching { pihole.deleteRawSession(prevPiholeUrl, prevPiholeSession.first, prevPiholeSession.second) }
+                    }
+                }
+                dockerJob?.cancel()
+                dockerJob = null
+                deployingPollJob?.cancel()
+                deployingPollJob = null
+                deployingPollCount = 0
+                HomelabMonitorScheduler.syncSchedule(getApplication(), restored.notificationSettings)
+                _uiState.update {
+                    it.copy(
+                        config = restored.config,
+                        secrets = restored.secrets,
+                        themePreference = restored.themePreference,
+                        dynamicColor = restored.dynamicColor,
+                        terminalFontSizeSp = restored.terminalFontSizeSp,
+                        notificationSettings = restored.notificationSettings,
+                        appLockSettings = restored.appLockSettings,
+                        sshKnownHosts = restored.knownHosts,
+                        sshHistory = restored.sshHistory,
+                        activeEndpointId = restored.config.portainerEndpointId,
+                        endpoints = emptyList(),
+                        stacks = emptyList(),
+                        containers = emptyList(),
+                        diskSummary = null,
+                        imageUpdates = emptyMap(),
+                        stacksError = null,
+                        dockerError = null,
+                        updateCheckStatus = "",
+                        settingsRevision = it.settingsRevision + 1,
+                        testResults = emptyMap(),
+                        noticeMessage = if (vaultOk) {
+                            "Backup restored. Refreshing services..."
+                        } else {
+                            "Settings restored, but encrypting secrets in Android Keystore failed."
+                        },
+                    )
+                }
+                refreshAll()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                postNotice(err.message ?: "Failed to restore backup.")
+            } finally {
+                _uiState.update { it.copy(backupBusy = false) }
+            }
+        }
     }
 
     fun updateNotificationSettings(settings: NotificationSettings) {

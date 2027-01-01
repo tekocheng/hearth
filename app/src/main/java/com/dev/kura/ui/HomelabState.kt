@@ -227,6 +227,7 @@ data class HomelabUiState(
     val openWrtError: String? = null,
     val testingKey: String? = null,
     val testResults: Map<String, String> = emptyMap(),
+    val backupBusy: Boolean = false,
     val scanning: Boolean = false,
     val scanStatus: String = "",
     val scanError: String? = null,

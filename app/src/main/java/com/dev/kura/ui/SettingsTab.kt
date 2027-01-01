@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -61,6 +62,7 @@ private enum class SettingsSheetKind {
     APPEARANCE,
     ALERTS,
     SECURITY,
+    BACKUP,
     ABOUT,
 }
 
@@ -184,6 +186,13 @@ fun SettingsTab(
                 subtitle = lockStatus,
                 onClick = { activeSheet = SettingsSheetKind.SECURITY },
             )
+            SettingsDivider()
+            SettingsNavRow(
+                icon = Icons.Rounded.Save,
+                title = "Backup & restore",
+                subtitle = "AES-256-GCM encrypted file",
+                onClick = { activeSheet = SettingsSheetKind.BACKUP },
+            )
         }
 
         SectionLabel("About")
@@ -208,6 +217,7 @@ fun SettingsTab(
         SettingsSheetKind.APPEARANCE -> AppearanceSettingsSheet(state, vm) { activeSheet = null }
         SettingsSheetKind.ALERTS -> AlertsSettingsSheet(state, vm) { activeSheet = null }
         SettingsSheetKind.SECURITY -> SecurityLockSettingsSheet(state, vm) { activeSheet = null }
+        SettingsSheetKind.BACKUP -> BackupRestoreSheet(state, vm) { activeSheet = null }
         SettingsSheetKind.ABOUT -> AboutSettingsSheet { activeSheet = null }
         null -> Unit
     }

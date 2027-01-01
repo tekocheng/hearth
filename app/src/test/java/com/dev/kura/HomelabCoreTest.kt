@@ -1306,6 +1306,78 @@ class HomelabCoreTest {
         assertEquals(3, loginCount)
     }
 
+    @Test
+    fun backupCodecEncryptsRoundTripsAndRejectsBadInputs() {
+        val sample = com.dev.kura.data.storage.HomelabBackupData(
+            config = DeviceEndpointConfig(
+                ontUrl = "http://192.168.100.1",
+                switchUrl = "http://192.168.1.5",
+                openWrtWebUrl = "http://192.168.1.1",
+                openWrtUbusUrl = "http://192.168.1.1/ubus",
+                armbianSshTarget = "root@192.168.1.10:22",
+                portainerUrl = "http://192.168.1.10:9000",
+                portainerEndpointId = 3,
+                piholeUrl = "http://192.168.1.10:8080",
+                adGuardUrl = "http://192.168.1.10:8085",
+                adGuardUsername = "admin",
+                openWrtUsername = "root",
+            ),
+            secrets = com.dev.kura.data.model.HomelabSecrets(
+                portainerApiKey = "ptr_secret_token",
+                piholePassword = "pihole_app_password",
+                adGuardPassword = "adguard_password",
+                openWrtPassword = "openwrt_password",
+                armbianSshPassword = "armbian_ssh_password",
+                armbianSshPrivateKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+                armbianSshKeyPassphrase = "key_pass",
+                openWrtSshPrivateKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nxyz\n-----END OPENSSH PRIVATE KEY-----",
+                openWrtSshKeyPassphrase = "ow_pass",
+            ),
+            themePreference = com.dev.kura.data.model.ThemePreference.DARK,
+            dynamicColor = true,
+            terminalFontSizeSp = 9.5f,
+            notificationSettings = com.dev.kura.data.model.NotificationSettings(
+                dockerUpdatesEnabled = true,
+                dhcpNewDeviceEnabled = true,
+                nodeDownEnabled = false,
+                intervalMinutes = 30,
+            ),
+            appLockSettings = com.dev.kura.data.model.AppLockSettings(
+                enabled = true,
+                autoLockSeconds = 60,
+                blockScreenshots = true,
+            ),
+            knownHosts = mapOf(
+                "192.168.1.10:22" to com.dev.kura.data.model.SshKnownHost("192.168.1.10:22", "ssh-ed25519", "SHA256:abc"),
+            ),
+            sshHistory = listOf("armbian-upgrade", "docker ps"),
+        )
+
+        val encrypted = com.dev.kura.data.storage.HomelabBackupCodec.encryptBackup(sample, "correct-horse-99", iterations = 50_000)
+        val envelopeText = encrypted.toString(Charsets.UTF_8)
+        assertFalse(envelopeText.contains("ptr_secret_token"))
+        assertFalse(envelopeText.contains("pihole_app_password"))
+        assertFalse(envelopeText.contains("BEGIN OPENSSH PRIVATE KEY"))
+
+        val restored = com.dev.kura.data.storage.HomelabBackupCodec.decryptBackup(encrypted, "correct-horse-99")
+        assertEquals(sample.config, restored.config)
+        assertEquals(sample.secrets, restored.secrets)
+        assertEquals(sample.themePreference, restored.themePreference)
+        assertEquals(sample.dynamicColor, restored.dynamicColor)
+        assertEquals(9.5f, restored.terminalFontSizeSp, 0.001f)
+        assertEquals(sample.notificationSettings, restored.notificationSettings)
+        assertEquals(sample.appLockSettings, restored.appLockSettings)
+        assertEquals(sample.knownHosts, restored.knownHosts)
+        assertEquals(sample.sshHistory, restored.sshHistory)
+
+        assertThrowsIo { com.dev.kura.data.storage.HomelabBackupCodec.decryptBackup(encrypted, "wrong-passphrase") }
+        assertThrowsIo { com.dev.kura.data.storage.HomelabBackupCodec.encryptBackup(sample, "short") }
+        assertThrowsIo { com.dev.kura.data.storage.HomelabBackupCodec.decryptBackup(ByteArray(com.dev.kura.data.storage.HomelabBackupCodec.MAX_BACKUP_BYTES + 1), "correct-horse-99") }
+
+        val tampered = envelopeText.replaceFirst("\"iterations\":50000", "\"iterations\":50001").toByteArray(Charsets.UTF_8)
+        assertThrowsIo { com.dev.kura.data.storage.HomelabBackupCodec.decryptBackup(tampered, "correct-horse-99") }
+    }
+
     private open class FakeHttpUrlConnection(
         uri: URI,
         private val headersCaptured: MutableMap<String, String>,

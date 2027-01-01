@@ -137,6 +137,16 @@ class HomelabStore(context: Context) {
         prefs.edit { putString(KEY_SSH_KNOWN_HOSTS, obj.toString()) }
     }
 
+    fun saveKnownHosts(hosts: Map<String, SshKnownHost>) = synchronized(prefsLock) {
+        val obj = JSONObject()
+        hosts.values.forEach { host ->
+            if (host.hostPort.isNotBlank() && host.keyType.isNotBlank() && host.sha256.isNotBlank()) {
+                obj.put(host.hostPort, "${host.keyType}|${host.sha256}")
+            }
+        }
+        prefs.edit { putString(KEY_SSH_KNOWN_HOSTS, obj.toString()) }
+    }
+
     fun clearKnownHost(hostPort: String) {
         synchronized(prefsLock) {
             val raw = prefs.getString(KEY_SSH_KNOWN_HOSTS, "").orEmpty()

@@ -1,7 +1,9 @@
 package com.dev.kura.ui
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +53,7 @@ import com.dev.kura.data.model.SshProfile
 import com.dev.kura.data.model.ThemePreference
 import com.dev.kura.data.network.ArmbianSshClient
 import com.dev.kura.data.network.HomelabMonitorWorker
+import com.dev.kura.data.storage.HomelabBackupCodec
 import com.dev.kura.ui.theme.LocalLabSemanticColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -713,6 +716,179 @@ internal fun SecurityLockSettingsSheet(
                 },
                 onSelect = { sec -> vm.updateAppLockSettings(lock.copy(autoLockSeconds = sec)) },
             )
+        }
+    }
+}
+
+@Composable
+internal fun BackupRestoreSheet(
+    state: HomelabUiState,
+    vm: HomelabViewModel,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var exportPass by remember { mutableStateOf("") }
+    var exportPassConfirm by remember { mutableStateOf("") }
+    var pendingExportPass by remember { mutableStateOf<String?>(null) }
+    var exportError by remember { mutableStateOf<String?>(null) }
+
+    var restoreUri by remember { mutableStateOf<Uri?>(null) }
+    var restoreFileName by remember { mutableStateOf("") }
+    var restorePass by remember { mutableStateOf("") }
+    var restoreError by remember { mutableStateOf<String?>(null) }
+    var confirmingRestore by remember { mutableStateOf(false) }
+
+    val createBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val pass = pendingExportPass
+        pendingExportPass = null
+        if (uri != null && pass != null) {
+            vm.exportBackup(context.contentResolver, uri, pass)
+            exportPass = ""
+            exportPassConfirm = ""
+        }
+    }
+
+    val openBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        restoreUri = uri
+        restoreError = null
+        confirmingRestore = false
+        restoreFileName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull().orEmpty().ifBlank { "Selected backup file" }
+    }
+
+    SettingsModalSheet(
+        title = "Backup & restore",
+        subtitle = "Encrypted with PBKDF2-SHA256 + AES-256-GCM.",
+        onDismiss = onDismiss,
+    ) {
+        Text(
+            text = "Includes URLs, credentials, SSH keys, pinned host keys, SSH history, appearance, font size, alerts, and lock settings. The GitHub owner check still runs on fresh installs.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        Text("Export backup", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        SecretField(
+            value = exportPass,
+            onValueChange = {
+                exportPass = it
+                exportError = null
+            },
+            label = "Passphrase (min ${HomelabBackupCodec.MIN_PASSPHRASE_LENGTH} chars)",
+        )
+        SecretField(
+            value = exportPassConfirm,
+            onValueChange = {
+                exportPassConfirm = it
+                exportError = null
+            },
+            label = "Confirm passphrase",
+        )
+        exportError?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        OpsPrimaryButton(
+            text = if (state.backupBusy) "Working..." else "Export encrypted backup",
+            enabled = !state.backupBusy,
+            onClick = {
+                when {
+                    exportPass.length < HomelabBackupCodec.MIN_PASSPHRASE_LENGTH ->
+                        exportError = "Passphrase must be at least ${HomelabBackupCodec.MIN_PASSPHRASE_LENGTH} characters."
+                    exportPass != exportPassConfirm ->
+                        exportError = "Passphrases do not match."
+                    else -> {
+                        exportError = null
+                        pendingExportPass = exportPass
+                        createBackupLauncher.launch("hearth-backup-${java.time.LocalDate.now()}.hearthbackup")
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        Text("Restore backup", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        OpsOutlinedButton(
+            text = if (restoreUri == null) "Choose backup file" else "Change file",
+            icon = Icons.Rounded.FileOpen,
+            enabled = !state.backupBusy,
+            onClick = { openBackupLauncher.launch(arrayOf("*/*")) },
+        )
+        if (restoreUri != null) {
+            Text(
+                text = restoreFileName,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            SecretField(
+                value = restorePass,
+                onValueChange = {
+                    restorePass = it
+                    restoreError = null
+                    confirmingRestore = false
+                },
+                label = "Backup passphrase",
+            )
+            Text(
+                text = "Restoring replaces current endpoints, secrets, SSH keys, and preferences.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            restoreError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (confirmingRestore) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OpsOutlinedButton(
+                        text = "Cancel",
+                        enabled = !state.backupBusy,
+                        onClick = { confirmingRestore = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    OpsPrimaryButton(
+                        text = if (state.backupBusy) "Restoring..." else "Overwrite now",
+                        enabled = !state.backupBusy,
+                        onClick = {
+                            val targetUri = restoreUri ?: return@OpsPrimaryButton
+                            val pass = restorePass
+                            restorePass = ""
+                            confirmingRestore = false
+                            restoreUri = null
+                            restoreFileName = ""
+                            vm.restoreBackup(context.contentResolver, targetUri, pass)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                OpsOutlinedButton(
+                    text = if (state.backupBusy) "Working..." else "Restore backup",
+                    enabled = !state.backupBusy,
+                    onClick = {
+                        if (restorePass.length < HomelabBackupCodec.MIN_PASSPHRASE_LENGTH) {
+                            restoreError = "Enter the backup passphrase (min ${HomelabBackupCodec.MIN_PASSPHRASE_LENGTH} chars)."
+                        } else {
+                            restoreError = null
+                            confirmingRestore = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }

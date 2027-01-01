@@ -469,3 +469,82 @@ data class OpenWrtDhcpLeaseDto(
     val ipaddr: String = "",
     val hostname: String? = null,
 )
+
+@Serializable
+data class HomelabBackupEnvelope(
+    val format: String = "",
+    val version: Int = 0,
+    val kdf: String = "",
+    val iterations: Int = 0,
+    val salt: String = "",
+    val iv: String = "",
+    val ciphertext: String = "",
+)
+
+@Serializable
+data class BackupConfigDto(
+    val ontUrl: String = "",
+    val switchUrl: String = "",
+    val openWrtWebUrl: String = "",
+    val armbianWebUrl: String = "",
+    val armbianSshTarget: String = "",
+    val armbianSshAuthMode: String = SshAuthMode.PASSWORD.name,
+    val glancesUrl: String = "",
+    val portainerUrl: String = "",
+    val portainerEndpointId: Int? = null,
+    val piholeUrl: String = "",
+    val adGuardUrl: String = "",
+    val openWrtUbusUrl: String = "",
+    val openWrtSshTarget: String = "",
+    val openWrtSshAuthMode: String = SshAuthMode.PASSWORD.name,
+    val adGuardUsername: String = "",
+    val openWrtUsername: String = "root",
+)
+
+@Serializable
+data class BackupSecretsDto(
+    val portainerApiKey: String = "",
+    val piholePassword: String = "",
+    val adGuardPassword: String = "",
+    val openWrtPassword: String = "",
+    val armbianSshPassword: String = "",
+    val armbianSshPrivateKey: String = "",
+    val armbianSshKeyPassphrase: String = "",
+    val openWrtSshPrivateKey: String = "",
+    val openWrtSshKeyPassphrase: String = "",
+)
+
+@Serializable
+data class BackupNotificationsDto(
+    val dockerUpdatesEnabled: Boolean = false,
+    val dhcpNewDeviceEnabled: Boolean = false,
+    val nodeDownEnabled: Boolean = false,
+    val intervalMinutes: Int = 60,
+)
+
+@Serializable
+data class BackupAppLockDto(
+    val enabled: Boolean = false,
+    val autoLockSeconds: Int = 0,
+    val blockScreenshots: Boolean = true,
+)
+
+@Serializable
+data class BackupKnownHostDto(
+    val hostPort: String = "",
+    val keyType: String = "",
+    val sha256: String = "",
+)
+
+@Serializable
+data class HomelabBackupPayload(
+    val config: BackupConfigDto = BackupConfigDto(),
+    val secrets: BackupSecretsDto = BackupSecretsDto(),
+    val themePreference: String = ThemePreference.SYSTEM.name,
+    val dynamicColor: Boolean = false,
+    val terminalFontSizeSp: Float = 11.5f,
+    val notifications: BackupNotificationsDto = BackupNotificationsDto(),
+    val appLock: BackupAppLockDto = BackupAppLockDto(),
+    val knownHosts: List<BackupKnownHostDto> = emptyList(),
+    val sshHistory: List<String> = emptyList(),
+)
