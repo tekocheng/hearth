@@ -402,7 +402,7 @@ fun OpenWrtPanel(
             }
             state.openWrtStaticLeases.isEmpty() -> {
                 Text(
-                    text = "No static reservations in /etc/config/dhcp. Tap Add here or Pin on any active lease.",
+                    text = "No static reservations in /etc/config/dhcp. Tap Add here or Save on any active lease.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(14.dp),

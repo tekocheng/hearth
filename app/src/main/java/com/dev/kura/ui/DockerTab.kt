@@ -477,7 +477,6 @@ private fun StackRow(
     val isDeploying = stack.statusCode == HomelabViewModel.STACK_STATUS_DEPLOYING
     val inProgress = isBusy || isDeploying
     val hasUpdate = updateNote?.second == ImageUpdateStatus.UPDATE_AVAILABLE
-    val isUpToDate = updateNote?.second == ImageUpdateStatus.UP_TO_DATE
     val dotColor = when {
         inProgress -> sem.warning
         stack.statusCode == 1 -> sem.ok
@@ -574,22 +573,13 @@ private fun StackRow(
                             onClick = onStart,
                         )
                     }
-                    if (!isUpToDate) {
-                        if (hasUpdate) {
-                            OpsPrimaryButton(
-                                text = "Update stack",
-                                icon = Icons.Rounded.SystemUpdateAlt,
-                                enabled = !inProgress,
-                                onClick = onUpdate,
-                            )
-                        } else {
-                            OpsOutlinedButton(
-                                text = "Update stack",
-                                icon = Icons.Rounded.SystemUpdateAlt,
-                                enabled = !inProgress,
-                                onClick = onUpdate,
-                            )
-                        }
+                    if (hasUpdate) {
+                        OpsPrimaryButton(
+                            text = "Update stack",
+                            icon = Icons.Rounded.SystemUpdateAlt,
+                            enabled = !inProgress,
+                            onClick = onUpdate,
+                        )
                     }
                 }
             }
@@ -613,7 +603,6 @@ private fun ContainerRow(
 ) {
     val sem = LocalLabSemanticColors.current
     val hasUpdate = updateInfo?.status == ImageUpdateStatus.UPDATE_AVAILABLE
-    val isUpToDate = updateInfo?.status == ImageUpdateStatus.UP_TO_DATE
     val dotColor = when {
         isBusy -> sem.warning
         container.isRunning -> sem.ok
@@ -742,22 +731,13 @@ private fun ContainerRow(
                         onClick = { onOpenWeb(webUrl) },
                     )
                 }
-                if (!container.criticality.blocksSelfUpdate && !isUpToDate) {
-                    if (hasUpdate) {
-                        OpsPrimaryButton(
-                            text = "Update",
-                            icon = Icons.Rounded.SystemUpdateAlt,
-                            enabled = !isBusy,
-                            onClick = onUpdate,
-                        )
-                    } else {
-                        OpsOutlinedButton(
-                            text = "Update",
-                            icon = Icons.Rounded.SystemUpdateAlt,
-                            enabled = !isBusy,
-                            onClick = onUpdate,
-                        )
-                    }
+                if (!container.criticality.blocksSelfUpdate && hasUpdate) {
+                    OpsPrimaryButton(
+                        text = "Update",
+                        icon = Icons.Rounded.SystemUpdateAlt,
+                        enabled = !isBusy,
+                        onClick = onUpdate,
+                    )
                 }
             }
         }

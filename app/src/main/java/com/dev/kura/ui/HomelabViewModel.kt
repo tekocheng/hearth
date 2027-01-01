@@ -317,7 +317,7 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             val base = it.copy(
                 config = config,
                 secrets = secrets,
-                activeEndpointId = config.portainerEndpointId,
+                activeEndpointId = config.portainerEndpointId ?: if (portainerTargetChanged) null else it.activeEndpointId,
                 settingsRevision = it.settingsRevision + 1,
                 testResults = emptyMap(),
                 noticeMessage = if (vaultOk) {
@@ -392,7 +392,11 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
 
     fun checkImageUpdates() {
         val state = _uiState.value
-        val epId = state.activeEndpointId ?: return
+        val epId = state.activeEndpointId ?: state.endpoints.firstOrNull()?.id
+        if (epId == null) {
+            postNotice("Portainer endpoint not loaded yet. Tap refresh and try again.")
+            return
+        }
         if (state.checkingUpdates) return
         val targets = state.containers
         if (targets.isEmpty()) {
@@ -409,48 +413,63 @@ class HomelabViewModel(app: Application) : AndroidViewModel(app) {
             val sem = Semaphore(4)
             val doneCount = AtomicInteger(0)
             val availCount = AtomicInteger(0)
-            coroutineScope {
-                targets.map { container ->
-                    async {
-                        val info = sem.withPermit {
-                            LabHttp.runSuspendCatching {
-                                val digests = portainer.fetchImageRepoDigests(
-                                    state.config.portainerUrl,
-                                    state.secrets.portainerApiKey,
-                                    epId,
-                                    container.id,
-                                )
-                                RegistryUpdateChecker.checkImageUpdate(container.image, digests)
-                            }.getOrElse { err ->
-                                ImageUpdateInfo(
-                                    status = ImageUpdateStatus.ERROR,
-                                    message = err.message ?: "Update check failed",
+            val errCount = AtomicInteger(0)
+            val unknownCount = AtomicInteger(0)
+            try {
+                coroutineScope {
+                    targets.map { container ->
+                        async {
+                            val info = sem.withPermit {
+                                LabHttp.runSuspendCatching {
+                                    val digests = portainer.fetchImageRepoDigests(
+                                        state.config.portainerUrl,
+                                        state.secrets.portainerApiKey,
+                                        epId,
+                                        container.id,
+                                    )
+                                    RegistryUpdateChecker.checkImageUpdate(container.image, digests)
+                                }.getOrElse { err ->
+                                    ImageUpdateInfo(
+                                        status = ImageUpdateStatus.ERROR,
+                                        message = err.message ?: "Update check failed",
+                                    )
+                                }
+                            }
+                            when (info.status) {
+                                ImageUpdateStatus.UPDATE_AVAILABLE -> availCount.incrementAndGet()
+                                ImageUpdateStatus.ERROR -> errCount.incrementAndGet()
+                                ImageUpdateStatus.UNKNOWN -> unknownCount.incrementAndGet()
+                                ImageUpdateStatus.UP_TO_DATE -> Unit
+                            }
+                            val n = doneCount.incrementAndGet()
+                            _uiState.update {
+                                it.copy(
+                                    imageUpdates = it.imageUpdates + (container.id to info),
+                                    updateCheckStatus = "Checking $n/${targets.size} images...",
                                 )
                             }
                         }
-                        if (info.status == ImageUpdateStatus.UPDATE_AVAILABLE) {
-                            availCount.incrementAndGet()
-                        }
-                        val n = doneCount.incrementAndGet()
-                        _uiState.update {
-                            it.copy(
-                                imageUpdates = it.imageUpdates + (container.id to info),
-                                updateCheckStatus = "Checking $n/${targets.size} images...",
-                            )
-                        }
-                    }
-                }.awaitAll()
-            }
-            val avail = availCount.get()
-            _uiState.update {
-                it.copy(
-                    checkingUpdates = false,
-                    updateCheckStatus = if (avail > 0) {
-                        "$avail container(s) have a newer image."
-                    } else {
-                        "All checked images are up to date."
-                    },
-                )
+                    }.awaitAll()
+                }
+                val avail = availCount.get()
+                val errs = errCount.get()
+                val unknown = unknownCount.get()
+                val summary = when {
+                    avail > 0 && errs > 0 -> "$avail update(s) available, $errs check(s) failed."
+                    avail > 0 -> "$avail container(s) have a newer image."
+                    errs > 0 && unknown > 0 -> "$errs check(s) failed, $unknown skipped."
+                    errs > 0 -> "$errs image check(s) failed. Retry later."
+                    unknown == targets.size -> "Unable to check digests for these images."
+                    else -> "All checked images are up to date."
+                }
+                _uiState.update {
+                    it.copy(
+                        checkingUpdates = false,
+                        updateCheckStatus = summary,
+                    )
+                }
+            } finally {
+                _uiState.update { if (it.checkingUpdates) it.copy(checkingUpdates = false) else it }
             }
         }
     }

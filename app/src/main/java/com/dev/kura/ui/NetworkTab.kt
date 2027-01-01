@@ -29,8 +29,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -287,59 +287,72 @@ fun NetworkTab(
                         val existingStatic = state.openWrtStaticLeases.firstOrNull {
                             it.mac.equals(lease.macAddress, ignoreCase = true)
                         }
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
                                     text = lease.hostname,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                Text(
+                                    text = HomelabFormat.formatLeaseDuration(lease.expiresSeconds),
+                                    style = tabularStyle(MaterialTheme.typography.labelSmall),
+                                    color = if (lease.expiresSeconds == null || lease.expiresSeconds > 0L) sem.ok
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
                                     text = "${lease.ipAddress} · ${lease.macAddress}",
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OpsQuietButton(
+                                    text = if (existingStatic != null) "Edit" else "Save",
+                                    icon = if (existingStatic != null) Icons.Rounded.Edit else Icons.Rounded.Save,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    enabled = state.openWrtBusySection == null,
+                                    onClick = {
+                                        pinningLease = if (existingStatic != null) {
+                                            StaticLeaseDraft(
+                                                sectionName = existingStatic.sectionName,
+                                                name = existingStatic.name,
+                                                mac = existingStatic.mac,
+                                                ip = existingStatic.ip,
+                                                leaseTime = existingStatic.leaseTime,
+                                                extraMacs = existingStatic.extraMacs,
+                                            )
+                                        } else {
+                                            StaticLeaseDraft(
+                                                name = lease.hostname.takeUnless { it == "(no hostname)" }.orEmpty(),
+                                                mac = lease.macAddress,
+                                                ip = lease.ipAddress,
+                                            )
+                                        }
+                                    },
                                 )
                             }
-                            Text(
-                                text = HomelabFormat.formatLeaseDuration(lease.expiresSeconds),
-                                style = tabularStyle(MaterialTheme.typography.labelSmall),
-                                color = if (lease.expiresSeconds == null || lease.expiresSeconds > 0L) sem.ok
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            OpsQuietButton(
-                                text = if (existingStatic != null) "Edit" else "Pin",
-                                icon = if (existingStatic != null) Icons.Rounded.Edit else Icons.Rounded.PushPin,
-                                color = MaterialTheme.colorScheme.primary,
-                                enabled = state.openWrtBusySection == null,
-                                onClick = {
-                                    pinningLease = if (existingStatic != null) {
-                                        StaticLeaseDraft(
-                                            sectionName = existingStatic.sectionName,
-                                            name = existingStatic.name,
-                                            mac = existingStatic.mac,
-                                            ip = existingStatic.ip,
-                                            leaseTime = existingStatic.leaseTime,
-                                            extraMacs = existingStatic.extraMacs,
-                                        )
-                                    } else {
-                                        StaticLeaseDraft(
-                                            name = lease.hostname.takeUnless { it == "(no hostname)" }.orEmpty(),
-                                            mac = lease.macAddress,
-                                            ip = lease.ipAddress,
-                                        )
-                                    }
-                                },
-                            )
                         }
                     }
                 }
