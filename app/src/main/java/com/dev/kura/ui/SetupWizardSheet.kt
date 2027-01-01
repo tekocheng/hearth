@@ -247,7 +247,7 @@ fun SetupWizardSheet(
                         UrlField(draftConfig.switchUrl, { draftConfig = draftConfig.copy(switchUrl = it) }, "Ruijie switch URL", "http://<switch-ip>")
                         UrlField(draftConfig.openWrtWebUrl, { draftConfig = draftConfig.copy(openWrtWebUrl = it) }, "OpenWrt LuCI URL", "http://<openwrt-ip>")
                         UrlField(draftConfig.openWrtUbusUrl, { draftConfig = draftConfig.copy(openWrtUbusUrl = it) }, "OpenWrt ubus URL", "http://<openwrt-ip>/ubus")
-                        UrlField(draftConfig.armbianWebUrl, { draftConfig = draftConfig.copy(armbianWebUrl = it) }, "Armbian Web UI URL", "http://<armbian-ip>")
+                        UrlField(draftConfig.armbianWebUrl, { draftConfig = draftConfig.copy(armbianWebUrl = it) }, "Armbian host URL (optional)", "http://<armbian-ip>")
                         UrlField(draftConfig.glancesUrl, { draftConfig = draftConfig.copy(glancesUrl = it) }, "Glances URL", "http://<armbian-ip>:61208")
                         UrlField(draftConfig.portainerUrl, { draftConfig = draftConfig.copy(portainerUrl = it) }, "Portainer URL", "http://<armbian-ip>:9000")
                         UrlField(draftConfig.piholeUrl, { draftConfig = draftConfig.copy(piholeUrl = it) }, "Pi-hole v6 URL", "http://<pihole-ip>:8080")

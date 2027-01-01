@@ -133,6 +133,7 @@ fun StatusTab(
                         (state.config.armbianSshTarget.isNotBlank() || armbianFallbackUrl.isNotBlank())) ||
                         (device.kind == DeviceKind.OPENWRT &&
                             (state.config.openWrtSshTarget.isNotBlank() || openWrtFallbackUrl.isNotBlank())),
+                    showWeb = device.configured && device.kind != DeviceKind.ARMBIAN,
                     onOpenCmd = {
                         activeCmdProfile = if (device.kind == DeviceKind.OPENWRT) SshProfile.OPENWRT else SshProfile.ARMBIAN
                     },
@@ -605,6 +606,7 @@ private fun TopologyNodeRow(
     isFirst: Boolean,
     isLast: Boolean,
     showCmd: Boolean,
+    showWeb: Boolean,
     onOpenCmd: () -> Unit,
     onOpenWeb: () -> Unit,
 ) {
@@ -687,7 +689,7 @@ private fun TopologyNodeRow(
                     onClick = onOpenCmd,
                 )
             }
-            if (device.configured) {
+            if (showWeb) {
                 OpsQuietButton(
                     text = "Web",
                     icon = Icons.Rounded.OpenInBrowser,

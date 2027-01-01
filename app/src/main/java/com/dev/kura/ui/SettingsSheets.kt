@@ -261,7 +261,7 @@ internal fun NodesSettingsSheet(
             vm.testConnection("switch", draft, state.secrets)
         }
         UrlField(draft.openWrtWebUrl, { draft = draft.copy(openWrtWebUrl = it) }, "OpenWrt LuCI URL", "http://<openwrt-ip>")
-        UrlField(draft.armbianWebUrl, { draft = draft.copy(armbianWebUrl = it) }, "Armbian Web UI URL (optional)", "http://<armbian-ip>")
+        UrlField(draft.armbianWebUrl, { draft = draft.copy(armbianWebUrl = it) }, "Armbian host URL (optional)", "http://<armbian-ip>")
         UrlField(draft.glancesUrl, { draft = draft.copy(glancesUrl = it) }, "Glances URL", "http://<armbian-ip>:61208")
         TestRow("glances", "Test Glances", state.testingKey, state.testResults["glances"], sem.ok) {
             vm.testConnection("glances", draft, state.secrets)
