@@ -20,14 +20,13 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -50,16 +49,21 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -78,20 +82,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -173,7 +178,7 @@ fun HearthRoot(
     val density = LocalDensity.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
-    val floatingBarClearance = if (imeOpen) 0.dp else 70.dp + navBarBottom
+    val floatingBarClearance = if (imeOpen) 0.dp else 78.dp + navBarBottom
 
     CompositionLocalProvider(LocalBottomBarPadding provides floatingBarClearance) {
         Surface(
@@ -182,162 +187,113 @@ fun HearthRoot(
             contentColor = MaterialTheme.colorScheme.onBackground,
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding(),
-            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding(),
+                ) {
+                    AnimatedVisibility(
+                        visible = !isTerminalHeaderHidden,
+                        enter = expandVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        ) + fadeIn(tween(180)),
+                        exit = shrinkVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                        ) + fadeOut(tween(140)),
+                    ) {
+                        HearthTopHeader(
+                            selectedTab = state.selectedTab,
+                            onlineDevices = onlineDevices,
+                            configuredDevices = configuredDevices,
+                            activeEndpointName = state.endpoints.firstOrNull { it.id == state.activeEndpointId }?.name,
+                            onRefresh = vm::refreshCurrentTab,
+                        )
+                    }
+
+                    // Keep all 5 lightweight tabs composed so swiping never re-inflates lists or traps the user on Terminal.
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 4,
+                        userScrollEnabled = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = jumpAlpha.value },
+                    ) { page ->
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            when (page) {
+                                0 -> StatusTab(state = state, vm = vm)
+                                1 -> DockerTab(state = state, vm = vm)
+                                2 -> NetworkTab(state = state, vm = vm)
+                                3 -> TerminalTab(state = state, vm = vm)
+                                4 -> SettingsTab(state = state, vm = vm)
+                            }
+                        }
+                    }
+                }
+
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = if (imeOpen) 12.dp else 78.dp + navBarBottom),
+                ) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = MaterialTheme.colorScheme.inverseSurface,
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        actionColor = MaterialTheme.colorScheme.inversePrimary,
+                    )
+                }
+
                 AnimatedVisibility(
-                    visible = !isTerminalHeaderHidden,
-                    enter = expandVertically(
+                    visible = !imeOpen,
+                    enter = slideInVertically(
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessMediumLow,
                         ),
-                    ) + fadeIn(tween(180)),
-                    exit = shrinkVertically(
+                    ) { it } + fadeIn(tween(160)),
+                    exit = slideOutVertically(
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessMedium,
                         ),
-                    ) + fadeOut(tween(140)),
+                    ) { it } + fadeOut(tween(120)),
+                    modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                RackMark()
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Hearth",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp),
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                    OpsBottomBar(
+                        pagerState = pagerState,
+                        sshConnected = state.sshTerminal.connected,
+                        onSelect = { target ->
+                            vm.selectTab(target)
+                            // Scroll directly from tap handler so mid-fling taps override instead of being dropped.
+                            scope.launch {
+                                if (abs(pagerState.currentPage - target) == 1) {
+                                    pagerState.animateScrollToPage(
+                                        page = target,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMedium,
+                                        ),
                                     )
-                                    val subtitle = when (state.selectedTab) {
-                                        0 -> if (configuredDevices > 0) "$onlineDevices/$configuredDevices nodes online" else "Not configured"
-                                        1 -> state.endpoints.firstOrNull { it.id == state.activeEndpointId }?.name
-                                            ?.let { "Portainer / $it" } ?: "Portainer Docker"
-                                        2 -> "Pi-hole v6, AdGuard Home, OpenWrt"
-                                        else -> "v${BuildConfig.VERSION_NAME} · Local config"
-                                    }
-                                    AnimatedContent(
-                                        targetState = subtitle,
-                                        transitionSpec = {
-                                            fadeIn(tween(160)).togetherWith(fadeOut(tween(120)))
-                                                .using(SizeTransform(clip = false))
-                                        },
-                                        label = "header_subtitle",
-                                    ) { text ->
-                                        Text(
-                                            text = text,
-                                            style = tabularStyle(MaterialTheme.typography.bodySmall),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                } else if (pagerState.currentPage != target) {
+                                    jumpAlpha.snapTo(0.76f)
+                                    pagerState.scrollToPage(target)
+                                    jumpAlpha.animateTo(1f, tween(durationMillis = 160, easing = FastOutSlowInEasing))
                                 }
                             }
-                            AnimatedVisibility(
-                                visible = state.selectedTab != 4,
-                                enter = fadeIn(tween(160)),
-                                exit = fadeOut(tween(120)),
-                            ) {
-                                OpsIconButton(
-                                    icon = Icons.Rounded.Refresh,
-                                    contentDescription = "Refresh active tab",
-                                    onClick = vm::refreshCurrentTab,
-                                )
-                            }
-                        }
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                        )
-                    }
+                        },
+                    )
                 }
-
-                // Keep all 5 lightweight tabs composed so swiping never re-inflates lists or traps the user on Terminal.
-                HorizontalPager(
-                    state = pagerState,
-                    beyondViewportPageCount = 4,
-                    userScrollEnabled = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .graphicsLayer { alpha = jumpAlpha.value },
-                ) { page ->
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        when (page) {
-                            0 -> StatusTab(state = state, vm = vm)
-                            1 -> DockerTab(state = state, vm = vm)
-                            2 -> NetworkTab(state = state, vm = vm)
-                            3 -> TerminalTab(state = state, vm = vm)
-                            4 -> SettingsTab(state = state, vm = vm)
-                        }
-                    }
-                }
-            }
-
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = if (imeOpen) 12.dp else 70.dp + navBarBottom),
-            )
-
-            AnimatedVisibility(
-                visible = !imeOpen,
-                enter = slideInVertically(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                ) { it } + fadeIn(tween(160)),
-                exit = slideOutVertically(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMedium,
-                    ),
-                ) { it } + fadeOut(tween(120)),
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                OpsBottomBar(
-                    pagerState = pagerState,
-                    sshConnected = state.sshTerminal.connected,
-                    onSelect = { target ->
-                        vm.selectTab(target)
-                        // Scroll directly from tap handler so mid-fling taps override instead of being dropped.
-                        scope.launch {
-                            if (abs(pagerState.currentPage - target) == 1) {
-                                pagerState.animateScrollToPage(
-                                    page = target,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMedium,
-                                    ),
-                                )
-                            } else if (pagerState.currentPage != target) {
-                                jumpAlpha.snapTo(0.76f)
-                                pagerState.scrollToPage(target)
-                                jumpAlpha.animateTo(1f, tween(durationMillis = 160, easing = FastOutSlowInEasing))
-                            }
-                        }
-                    },
-                )
-            }
             }
         }
     }
@@ -382,6 +338,84 @@ fun HearthRoot(
 }
 
 @Composable
+private fun HearthTopHeader(
+    selectedTab: Int,
+    onlineDevices: Int,
+    configuredDevices: Int,
+    activeEndpointName: String?,
+    onRefresh: () -> Unit,
+) {
+    val title = when (selectedTab) {
+        0 -> "Hearth"
+        1 -> "Docker"
+        2 -> "Network"
+        4 -> "Settings"
+        else -> "Hearth"
+    }
+    val subtitle = when (selectedTab) {
+        0 -> if (configuredDevices > 0) "$onlineDevices of $configuredDevices nodes responding" else "Home lab monitor"
+        1 -> activeEndpointName?.let { "Portainer · $it" } ?: "Portainer CE"
+        2 -> "Pi-hole v6, AdGuard, OpenWrt"
+        else -> "v${BuildConfig.VERSION_NAME} · Local keystore"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f),
+        ) {
+            if (selectedTab == 0) {
+                RackMark()
+            }
+            AnimatedContent(
+                targetState = title to subtitle,
+                transitionSpec = {
+                    fadeIn(tween(160)).togetherWith(fadeOut(tween(110)))
+                        .using(SizeTransform(clip = false))
+                },
+                modifier = Modifier.weight(1f),
+                label = "header_identity",
+            ) { (t, sub) ->
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = t,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = sub,
+                        style = tabularStyle(MaterialTheme.typography.bodySmall),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = selectedTab != 4,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(120)),
+        ) {
+            OpsIconButton(
+                icon = Icons.Rounded.Refresh,
+                contentDescription = "Refresh active tab",
+                onClick = onRefresh,
+            )
+        }
+    }
+}
+
+@Composable
 private fun OpsBottomBar(
     pagerState: PagerState,
     sshConnected: Boolean,
@@ -390,16 +424,7 @@ private fun OpsBottomBar(
     val sem = LocalLabSemanticColors.current
     val density = LocalDensity.current
     val cs = MaterialTheme.colorScheme
-    val isDark = cs.background.luminance() < 0.5f
 
-    // Nearly opaque capsule so scrolled rows do not bleed behind icons and labels (Compose Surface lacks backdrop blur).
-    val dockSurface = cs.surfaceContainer.copy(alpha = 0.97f)
-    val rimTop = if (isDark) cs.outlineVariant.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.92f)
-    val rimBottom = if (isDark) cs.outline.copy(alpha = 0.22f) else cs.outlineVariant.copy(alpha = 0.55f)
-    val activePillBg = cs.primaryContainer.copy(alpha = if (isDark) 0.78f else 0.88f)
-    val activePillBorder = cs.primary.copy(alpha = if (isDark) 0.28f else 0.18f)
-    val selectedTint = cs.onPrimaryContainer
-    val unselectedTint = cs.onSurfaceVariant
     val pagePos by remember(pagerState) {
         derivedStateOf {
             (pagerState.currentPage + pagerState.currentPageOffsetFraction)
@@ -407,24 +432,26 @@ private fun OpsBottomBar(
         }
     }
 
+    // Elevated tonal dock: the single floating navigation shell lifts cleanly above scrolling tabs without fake glass.
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = CircleShape,
-            color = dockSurface,
-            border = BorderStroke(0.75.dp, Brush.verticalGradient(listOf(rimTop, rimBottom))),
-            shadowElevation = 0.dp,
+            shape = RoundedCornerShape(28.dp),
+            color = cs.surfaceContainer,
+            border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.55f)),
+            shadowElevation = 6.dp,
+            tonalElevation = 2.dp,
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
-                    .padding(3.dp),
+                    .height(58.dp)
+                    .padding(4.dp),
             ) {
                 val slotWidth = maxWidth / NAV_DESTS.size
                 val slotWidthPx = with(density) { slotWidth.toPx() }
@@ -438,9 +465,8 @@ private fun OpsBottomBar(
                         }
                         .width(slotWidth)
                         .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(activePillBg)
-                        .border(0.5.dp, activePillBorder, CircleShape),
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(cs.primaryContainer),
                 )
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -449,16 +475,14 @@ private fun OpsBottomBar(
                     NAV_DESTS.forEachIndexed { idx, dest ->
                         val selection = (1f - abs(pagePos - idx)).coerceIn(0f, 1f)
                         val selected = selection > 0.5f
-                        val tint = lerp(unselectedTint, selectedTint, selection)
-                        val iconScale = 1f + 0.05f * selection
+                        val tint = lerp(cs.onSurfaceVariant, cs.onPrimaryContainer, selection)
+                        val iconScale = 1f + 0.06f * selection
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(24.dp))
                                 .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
                                     role = Role.Tab,
                                     onClick = { onSelect(idx) },
                                 ),
@@ -466,7 +490,7 @@ private fun OpsBottomBar(
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Box {
                                     Icon(
@@ -474,7 +498,7 @@ private fun OpsBottomBar(
                                         contentDescription = null,
                                         tint = tint,
                                         modifier = Modifier
-                                            .size(18.dp)
+                                            .size(20.dp)
                                             .graphicsLayer {
                                                 scaleX = iconScale
                                                 scaleY = iconScale
@@ -484,13 +508,15 @@ private fun OpsBottomBar(
                                     if (idx == 3 && sshConnected) {
                                         OpsStatusDot(
                                             color = sem.ok,
-                                            modifier = Modifier.align(Alignment.TopEnd),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .offset(x = 3.dp, y = (-2).dp),
                                         )
                                     }
                                 }
                                 Text(
                                     text = dest.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     color = tint,
                                     maxLines = 1,
@@ -505,19 +531,51 @@ private fun OpsBottomBar(
     }
 }
 
-// Minimalist homeserver mark matching the adaptive launcher icon.
+// Minimalist homeserver emblem framed in a warm ember badge matching the adaptive launcher icon.
 @Composable
-private fun RackMark() {
-    Box(
-        modifier = Modifier.size(26.dp),
-        contentAlignment = Alignment.Center,
+internal fun RackMark(
+    size: Dp = 36.dp,
+    iconSize: Dp = 20.dp,
+) {
+    Surface(
+        modifier = Modifier.size(size),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
     ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_homeserver_mark),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(22.dp),
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                painter = painterResource(R.drawable.ic_homeserver_mark),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(iconSize),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun HearthIconBadge(
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    size: Dp = 40.dp,
+    iconSize: Dp = 20.dp,
+    cornerRadius: Dp = 12.dp,
+) {
+    Surface(
+        modifier = modifier.size(size),
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize),
+            )
+        }
     }
 }
 
@@ -533,14 +591,13 @@ internal fun SectionLabel(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 4.dp, end = 4.dp, top = 16.dp, bottom = 6.dp),
+            .padding(start = 4.dp, end = 2.dp, top = 20.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -550,17 +607,19 @@ internal fun SectionLabel(
     }
 }
 
+// Clean borderless tonal container: separates content groups through stone surface depth instead of hairline borders.
 @Composable
 internal fun OpsPanel(
     modifier: Modifier = Modifier,
     loading: Boolean = false,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    cornerRadius: Dp = 20.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor,
     ) {
         Box {
             Column(content = content)
@@ -569,6 +628,27 @@ internal fun OpsPanel(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
+    }
+}
+
+@Composable
+internal fun HearthMetricWell(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    contentPadding: PaddingValues = PaddingValues(12.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+    ) {
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            verticalArrangement = verticalArrangement,
+            content = content,
+        )
     }
 }
 
@@ -587,6 +667,7 @@ internal fun OpsOverlayProgress(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(3.dp),
+            strokeCap = StrokeCap.Round,
         )
     }
 }
@@ -602,13 +683,11 @@ internal fun <T> OpsSegmentedSwitch(
     indicatorColor: Color = MaterialTheme.colorScheme.surface,
     selectedTextColor: Color = MaterialTheme.colorScheme.onSurface,
     unselectedTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
 ) {
     val selectedIdx = items.indexOf(selectedItem).coerceAtLeast(0)
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = containerColor,
-        border = BorderStroke(0.75.dp, borderColor),
         modifier = modifier.fillMaxWidth(),
     ) {
         BoxWithConstraints(
@@ -631,7 +710,7 @@ internal fun <T> OpsSegmentedSwitch(
                     .offset { IntOffset(offset.roundToPx(), 0) }
                     .width(slotWidth)
                     .fillMaxHeight(),
-                shape = RoundedCornerShape(9.dp),
+                shape = RoundedCornerShape(11.dp),
                 color = indicatorColor,
                 shadowElevation = 1.dp,
             ) {}
@@ -647,10 +726,8 @@ internal fun <T> OpsSegmentedSwitch(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(11.dp))
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
                                 role = Role.Tab,
                                 onClick = { onSelect(item) },
                             ),
@@ -658,7 +735,7 @@ internal fun <T> OpsSegmentedSwitch(
                     ) {
                         Text(
                             text = labelOf(item),
-                            style = tabularStyle(MaterialTheme.typography.labelMedium),
+                            style = tabularStyle(MaterialTheme.typography.labelLarge),
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = textColor,
                             maxLines = 1,
@@ -672,10 +749,109 @@ internal fun <T> OpsSegmentedSwitch(
 }
 
 @Composable
+internal fun HearthFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val bg by animateColorAsState(
+        targetValue = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        label = "chip_bg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        label = "chip_fg",
+    )
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .semantics { role = Role.Tab },
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun HearthSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        singleLine = true,
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(19.dp),
+            )
+        },
+        trailingIcon = if (value.isNotEmpty()) {
+            {
+                IconButton(onClick = { onValueChange("") }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear search",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        } else {
+            null
+        },
+        placeholder = {
+            Text(
+                text = placeholder,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = cs.surface,
+            unfocusedContainerColor = cs.surfaceContainerHigh.copy(alpha = 0.72f),
+            focusedBorderColor = cs.primary,
+            unfocusedBorderColor = Color.Transparent,
+            cursorColor = cs.primary,
+        ),
+    )
+}
+
+@Composable
 internal fun OpsMeterBar(
     fraction: Float,
     color: Color,
     modifier: Modifier = Modifier,
+    trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    height: Dp = 6.dp,
 ) {
     val animatedFraction by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
@@ -685,15 +861,15 @@ internal fun OpsMeterBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(5.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .height(height)
+            .clip(CircleShape)
+            .background(trackColor),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth(animatedFraction)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(3.dp))
+                .clip(CircleShape)
                 .background(color),
         )
     }
@@ -704,20 +880,20 @@ internal fun OpsTag(
     label: String,
     color: Color,
     modifier: Modifier = Modifier,
+    containerColor: Color = color.copy(alpha = 0.14f),
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
-        color = color.copy(alpha = 0.14f),
-        border = BorderStroke(0.75.dp, color.copy(alpha = 0.3f)),
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
             color = color,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
     }
 }
@@ -726,11 +902,12 @@ internal fun OpsTag(
 internal fun OpsStatusDot(
     color: Color,
     modifier: Modifier = Modifier,
+    size: Dp = 8.dp,
 ) {
     Box(
         modifier = modifier
-            .size(7.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .size(size)
+            .clip(CircleShape)
             .background(color),
     )
 }
@@ -745,36 +922,29 @@ internal fun OpsPrimaryButton(
     containerColor: Color = MaterialTheme.colorScheme.primary,
     contentColor: Color = MaterialTheme.colorScheme.onPrimary,
 ) {
-    Box(
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
         modifier = modifier
             .defaultMinSize(minHeight = 44.dp)
-            .alpha(if (enabled) 1f else 0.42f)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .alpha(if (enabled) 1f else 0.42f),
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
     ) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = containerColor,
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         ) {
-            Row(
-                modifier = Modifier
-                    .height(36.dp)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (icon != null) {
-                    Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(16.dp))
-                }
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = contentColor,
-                    maxLines = 1,
-                )
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(17.dp))
             }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -788,39 +958,33 @@ internal fun OpsOutlinedButton(
     enabled: Boolean = true,
     accentColor: Color? = null,
 ) {
-    val fg = accentColor ?: MaterialTheme.colorScheme.onSurface
-    val border = accentColor?.copy(alpha = 0.55f) ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
-    Box(
+    val cs = MaterialTheme.colorScheme
+    val fg = accentColor ?: cs.onSurface
+    val bg = accentColor?.copy(alpha = 0.13f) ?: cs.surfaceContainerHigh
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
         modifier = modifier
             .defaultMinSize(minHeight = 44.dp)
-            .alpha(if (enabled) 1f else 0.42f)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .alpha(if (enabled) 1f else 0.42f),
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
     ) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(0.75.dp, border),
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         ) {
-            Row(
-                modifier = Modifier
-                    .height(36.dp)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (icon != null) {
-                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
-                }
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                    fontWeight = FontWeight.Medium,
-                    color = fg,
-                    maxLines = 1,
-                )
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
             }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -838,21 +1002,21 @@ internal fun OpsQuietButton(
         modifier = modifier
             .defaultMinSize(minHeight = 44.dp)
             .alpha(if (enabled) 1f else 0.42f)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(15.dp))
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
             }
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
                 color = color,
                 maxLines = 1,
@@ -862,31 +1026,28 @@ internal fun OpsQuietButton(
 }
 
 @Composable
-private fun OpsIconButton(
+internal fun OpsIconButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
-    Box(
-        modifier = Modifier
+    Surface(
+        onClick = onClick,
+        modifier = modifier
             .size(44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClick = onClick)
             .semantics { this.contentDescription = contentDescription },
-        contentAlignment = Alignment.Center,
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
     ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        ) {
+        Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .padding(8.dp)
-                    .size(18.dp),
+                tint = iconTint,
+                modifier = Modifier.size(20.dp),
             )
         }
     }

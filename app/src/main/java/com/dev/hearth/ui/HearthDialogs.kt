@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -13,13 +14,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dev.hearth.data.model.CriticalityKind
 import com.dev.hearth.data.network.SshHostKeyCheck
 import com.dev.hearth.ui.theme.LocalLabSemanticColors
@@ -243,11 +246,12 @@ internal fun ConfirmDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp),
-        title = { Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(body, style = MaterialTheme.typography.bodyMedium)
+                Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         dismissButton = {
@@ -256,7 +260,7 @@ internal fun ConfirmDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = if (destructive) {
                     ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -289,34 +293,49 @@ internal fun TaskProgressDialog(
     progress: TaskProgressState,
     onClose: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     val sem = LocalLabSemanticColors.current
     AlertDialog(
         onDismissRequest = { if (!progress.running) onClose() },
-        shape = RoundedCornerShape(16.dp),
-        title = { Text(progress.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = cs.surfaceContainerLow,
+        title = { Text(progress.title, style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (progress.running) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        strokeCap = StrokeCap.Round,
+                    )
                 } else {
                     val isOk = progress.succeeded == true
-                    Text(
-                        text = if (isOk) "Done" else "Failed",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (isOk) sem.ok else MaterialTheme.colorScheme.error,
+                    OpsTag(
+                        label = if (isOk) "Done" else "Failed",
+                        color = if (isOk) sem.ok else cs.onErrorContainer,
+                        containerColor = if (isOk) sem.okContainer else cs.errorContainer,
                     )
                 }
-                SelectionContainer {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 80.dp, max = 320.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        Text(
-                            text = progress.lines.joinToString("\n"),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cs.surfaceContainerHigh,
+                ) {
+                    SelectionContainer {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 80.dp, max = 320.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp),
+                        ) {
+                            Text(
+                                text = progress.lines.joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                ),
+                                color = cs.onSurface,
+                            )
+                        }
                     }
                 }
             }
@@ -334,43 +353,58 @@ internal fun ContainerLogDialog(
     log: LogDialogState,
     onClose: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onClose,
-        shape = RoundedCornerShape(16.dp),
-        title = { Text("Logs: ${log.containerName}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = cs.surfaceContainerLow,
+        title = { Text("Logs: ${log.containerName}", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when {
                     log.loading -> {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Text("Loading last 120 lines...", style = MaterialTheme.typography.bodySmall)
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            strokeCap = StrokeCap.Round,
+                        )
+                        Text("Loading last 120 lines...", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
                     log.error != null -> {
                         Text(
                             text = log.error,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
+                            color = cs.error,
                         )
                     }
                     log.text.isBlank() -> {
                         Text(
                             text = "No log output yet.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = cs.onSurfaceVariant,
                         )
                     }
                     else -> {
-                        SelectionContainer {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 120.dp, max = 380.dp)
-                                    .verticalScroll(rememberScrollState()),
-                            ) {
-                                Text(
-                                    text = log.text,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = cs.surfaceContainerHigh,
+                        ) {
+                            SelectionContainer {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 120.dp, max = 380.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                ) {
+                                    Text(
+                                        text = log.text,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.5.sp,
+                                        ),
+                                        color = cs.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
@@ -389,30 +423,41 @@ internal fun SshHostKeyTrustDialog(
     onDismiss: () -> Unit,
     onTrust: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     when (val check = pending.check) {
         is SshHostKeyCheck.Unknown -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(24.dp),
+                containerColor = cs.surfaceContainerLow,
                 title = {
                     Text(
                         "Trust SSH host key?",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleLarge,
                     )
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             "First connection to ${pending.targetDisplay}. Verify that this fingerprint matches your server before saving.",
                             style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
                         )
-                        SelectionContainer {
-                            Text(
-                                text = "${check.serverKey.hostPort}\n${check.serverKey.keyType}\n${check.serverKey.sha256}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = cs.surfaceContainerHigh,
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = "${check.serverKey.hostPort}\n${check.serverKey.keyType}\n${check.serverKey.sha256}",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                    color = cs.primary,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
                         }
                     }
                 },
@@ -420,7 +465,7 @@ internal fun SshHostKeyTrustDialog(
                     TextButton(onClick = onDismiss) { Text("Cancel") }
                 },
                 confirmButton = {
-                    Button(onClick = onTrust, shape = RoundedCornerShape(10.dp)) {
+                    Button(onClick = onTrust, shape = RoundedCornerShape(12.dp)) {
                         Text("Trust & save")
                     }
                 },
@@ -429,41 +474,52 @@ internal fun SshHostKeyTrustDialog(
         is SshHostKeyCheck.Mismatch -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(24.dp),
+                containerColor = cs.surfaceContainerLow,
                 title = {
                     Text(
                         "SSH host key changed",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = cs.error,
                     )
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             "Connection to ${pending.targetDisplay} was blocked because the server fingerprint changed. This happens after a reinstall or a potential interception.",
                             style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
                         )
-                        SelectionContainer {
-                            Text(
-                                text = "Saved:\n${check.expectedKey.keyType} ${check.expectedKey.sha256}\n\nServer now:\n${check.serverKey.keyType} ${check.serverKey.sha256}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = cs.errorContainer.copy(alpha = 0.65f),
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = "Saved:\n${check.expectedKey.keyType} ${check.expectedKey.sha256}\n\nServer now:\n${check.serverKey.keyType} ${check.serverKey.sha256}",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                    color = cs.onErrorContainer,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
                         }
                         Text(
                             "If you reinstalled the server intentionally, reset its host key in Settings.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = cs.onSurfaceVariant,
                         )
                     }
                 },
                 confirmButton = {
                     Button(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
+                            containerColor = cs.error,
+                            contentColor = cs.onError,
                         ),
                     ) {
                         Text("Close")

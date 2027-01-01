@@ -2,7 +2,6 @@ package com.dev.hearth.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -10,15 +9,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,7 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -35,19 +33,14 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Update
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,6 +59,7 @@ fun DockerTab(
     vm: HearthViewModel,
 ) {
     val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
     val stacksListState = rememberLazyListState()
     val containersListState = rememberLazyListState()
 
@@ -79,18 +73,17 @@ fun DockerTab(
         ) {
             OpsPanel {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
                         text = "Portainer is not configured",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Add your Portainer URL and API key in Settings > Docker (Portainer).",
+                        text = "Add your Portainer URL and API key in Settings > Docker (Portainer) to view stacks, containers, logs, and image updates.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = cs.onSurfaceVariant,
                     )
                     OpsPrimaryButton(text = "Open Settings", onClick = { vm.selectTab(4) })
                 }
@@ -132,38 +125,26 @@ fun DockerTab(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
+            // Keep only the primary Stacks / Containers mode switch fixed; scroll search and filters with the list.
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (state.endpoints.size > 1) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         state.endpoints.forEach { ep ->
-                            val selected = state.activeEndpointId == ep.id
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 44.dp)
-                                    .clickable(role = Role.Tab) { vm.selectPortainerEndpoint(ep.id) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(
-                                        0.75.dp,
-                                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    ),
-                                ) {
-                                    Text(
-                                        text = ep.name,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    )
-                                }
-                            }
+                            HearthFilterChip(
+                                label = ep.name,
+                                selected = state.activeEndpointId == ep.id,
+                                onClick = { vm.selectPortainerEndpoint(ep.id) },
+                            )
                         }
                     }
                 }
@@ -177,118 +158,6 @@ fun DockerTab(
                     },
                     onSelect = vm::setDockerViewMode,
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = state.dockerQuery,
-                        onValueChange = vm::setDockerQuery,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
-                        label = {
-                            Text(
-                                if (state.dockerViewMode == DockerViewMode.STACKS) "Search stacks"
-                                else "Search container / image",
-                            )
-                        },
-                        singleLine = true,
-                    )
-                    OpsOutlinedButton(
-                        text = if (state.checkingUpdates) "Checking..." else "Check updates",
-                        icon = Icons.Rounded.Update,
-                        enabled = !state.checkingUpdates && state.containers.isNotEmpty(),
-                        onClick = vm::checkImageUpdates,
-                    )
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    DockerFilter.entries.forEach { f ->
-                        val selected = state.dockerFilter == f
-                        val label = when {
-                            state.dockerViewMode == DockerViewMode.STACKS && f == DockerFilter.RUNNING -> "Active"
-                            state.dockerViewMode == DockerViewMode.STACKS && f == DockerFilter.STOPPED -> "Inactive"
-                            else -> f.label
-                        }
-                        val bg by animateColorAsState(
-                            targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                            animationSpec = tween(160, easing = FastOutSlowInEasing),
-                            label = "docker_filter_bg",
-                        )
-                        val borderCol by animateColorAsState(
-                            targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                            animationSpec = tween(160, easing = FastOutSlowInEasing),
-                            label = "docker_filter_border",
-                        )
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clickable(role = Role.Tab) { vm.setDockerFilter(f) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = bg,
-                                border = BorderStroke(0.75.dp, borderCol),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (state.updateCheckStatus.isNotBlank()) {
-                    Text(
-                        text = state.updateCheckStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                state.diskSummary?.let { df ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${df.totalImages} images · ${df.unusedImages} unused · ${HearthFormat.formatBytesCompact(df.reclaimableBytes)}",
-                            style = tabularStyle(MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        )
-                        OpsQuietButton(
-                            text = if (state.pruningImages) "Pruning..." else "Prune",
-                            color = if (df.unusedImages > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            enabled = !state.pruningImages && df.unusedImages > 0,
-                            onClick = vm::requestPruneImages,
-                        )
-                    }
-                }
-            }
-
-            state.dockerError?.let { err ->
-                OpsPanel(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        OpsOutlinedButton(text = "Retry", onClick = vm::refreshDocker)
-                    }
-                }
             }
 
             AnimatedContent(
@@ -313,12 +182,22 @@ fun DockerTab(
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
                     ) {
+                        item(key = "stacks-controls") {
+                            DockerControlsHeader(state = state, vm = vm, isStacks = true)
+                        }
+
+                        state.dockerError?.let { err ->
+                            item(key = "stacks-docker-error") {
+                                DockerErrorCard(error = err, onRetry = vm::refreshDocker)
+                            }
+                        }
+
                         state.stacksError?.let { err ->
                             item(key = "stacks-error") {
                                 Text(
-                                    text = "Failed to load Stacks: $err",
+                                    text = "Failed to load stacks: $err",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
+                                    color = cs.error,
                                     modifier = Modifier.padding(vertical = 8.dp),
                                 )
                             }
@@ -329,7 +208,7 @@ fun DockerTab(
                                 Text(
                                     text = "Loading stacks...",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = cs.onSurfaceVariant,
                                     modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
                                 )
                             }
@@ -383,12 +262,22 @@ fun DockerTab(
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
                     ) {
+                        item(key = "containers-controls") {
+                            DockerControlsHeader(state = state, vm = vm, isStacks = false)
+                        }
+
+                        state.dockerError?.let { err ->
+                            item(key = "containers-docker-error") {
+                                DockerErrorCard(error = err, onRetry = vm::refreshDocker)
+                            }
+                        }
+
                         if (state.dockerLoading && state.containers.isEmpty()) {
                             item(key = "containers-loading") {
                                 Text(
                                     text = "Loading containers...",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = cs.onSurfaceVariant,
                                     modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
                                 )
                             }
@@ -444,6 +333,110 @@ fun DockerTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DockerControlsHeader(
+    state: HearthUiState,
+    vm: HearthViewModel,
+    isStacks: Boolean,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HearthSearchField(
+            value = state.dockerQuery,
+            onValueChange = vm::setDockerQuery,
+            placeholder = if (isStacks) "Search stacks" else "Search container or image",
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DockerFilter.entries.forEach { f ->
+                val label = when {
+                    isStacks && f == DockerFilter.RUNNING -> "Active"
+                    isStacks && f == DockerFilter.STOPPED -> "Inactive"
+                    else -> f.label
+                }
+                HearthFilterChip(
+                    label = label,
+                    selected = state.dockerFilter == f,
+                    onClick = { vm.setDockerFilter(f) },
+                )
+            }
+        }
+
+        // Compact maintenance card: stack disk summary above actions so narrow phones never crush text.
+        HearthMetricWell(
+            modifier = Modifier.fillMaxWidth(),
+            containerColor = cs.surface,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val summaryText = state.diskSummary?.let { df ->
+                "${df.totalImages} images · ${df.unusedImages} unused (${HearthFormat.formatBytesCompact(df.reclaimableBytes)})"
+            } ?: "${state.containers.size} containers tracked"
+            Text(
+                text = summaryText,
+                style = tabularStyle(MaterialTheme.typography.bodySmall),
+                color = cs.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OpsOutlinedButton(
+                    text = if (state.checkingUpdates) "Checking..." else "Check updates",
+                    icon = Icons.Rounded.Update,
+                    enabled = !state.checkingUpdates && state.containers.isNotEmpty(),
+                    onClick = vm::checkImageUpdates,
+                )
+                val df = state.diskSummary
+                if (df != null && df.unusedImages > 0) {
+                    OpsQuietButton(
+                        text = if (state.pruningImages) "Pruning..." else "Prune unused",
+                        color = cs.primary,
+                        enabled = !state.pruningImages,
+                        onClick = vm::requestPruneImages,
+                    )
+                }
+            }
+            if (state.updateCheckStatus.isNotBlank()) {
+                Text(
+                    text = state.updateCheckStatus,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockerErrorCard(
+    error: String,
+    onRetry: () -> Unit,
+) {
+    OpsPanel(modifier = Modifier.padding(bottom = 10.dp)) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            OpsOutlinedButton(text = "Retry", onClick = onRetry)
+        }
+    }
+}
+
 @Composable
 private fun EmptyFilterPanel(
     message: String,
@@ -452,8 +445,8 @@ private fun EmptyFilterPanel(
 ) {
     OpsPanel {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (showReset) {
@@ -473,6 +466,7 @@ private fun StackRow(
     onStop: () -> Unit,
     onUpdate: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     val sem = LocalLabSemanticColors.current
     val isDeploying = stack.statusCode == HearthViewModel.STACK_STATUS_DEPLOYING
     val inProgress = isBusy || isDeploying
@@ -480,19 +474,19 @@ private fun StackRow(
     val dotColor = when {
         inProgress -> sem.warning
         stack.statusCode == 1 -> sem.ok
-        stack.statusCode == 4 -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.outline
+        stack.statusCode == 4 -> cs.error
+        else -> cs.outline
     }
     val metaText = when {
-        isBusy -> "Working · env ${stack.envCount}"
+        isBusy -> "Working · ${stack.envCount} env"
         isDeploying -> "Deploying (auto-refresh 3s)"
-        else -> "${stack.statusLabel} · env ${stack.envCount}"
+        else -> "${stack.statusLabel} · ${stack.envCount} env"
     }
 
     OpsPanel(loading = inProgress) {
         Column(
-            modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -500,64 +494,64 @@ private fun StackRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 ) {
-                    OpsStatusDot(color = dotColor)
+                    OpsStatusDot(color = dotColor, size = 8.dp)
                     Text(
                         text = stack.name,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (updateNote != null) {
                         OpsTag(
                             label = updateNote.first,
                             color = if (hasUpdate) sem.warning else sem.ok,
+                            containerColor = if (hasUpdate) sem.warningContainer else sem.okContainer,
                         )
                     }
                     if (stack.criticality != CriticalityKind.NONE) {
                         OpsTag(
                             label = stack.criticality.label,
-                            color = if (stack.criticality.blocksSelfUpdate) MaterialTheme.colorScheme.onSurfaceVariant else sem.warning,
+                            color = if (stack.criticality.blocksSelfUpdate) cs.onSurfaceVariant else sem.warning,
+                            containerColor = if (stack.criticality.blocksSelfUpdate) cs.surfaceContainerHigh else sem.warningContainer,
                         )
                     }
                 }
             }
             Text(
                 text = metaText,
-                style = tabularStyle(MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)),
-                color = if (inProgress) sem.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                style = tabularStyle(MaterialTheme.typography.bodySmall),
+                color = if (inProgress) sem.warning else cs.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 15.dp),
+                modifier = Modifier.padding(start = 18.dp),
             )
             if (stack.criticality.blocksSelfUpdate) {
                 Text(
                     text = "Self-update blocked. Update Portainer via SSH (Status > Cmd).",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 15.dp, bottom = 8.dp, top = 2.dp),
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 18.dp, top = 2.dp, bottom = 4.dp),
                 )
             } else {
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    modifier = Modifier.padding(top = 6.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                )
                 FlowRow(
+                    modifier = Modifier.padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.Center,
                 ) {
                     if (stack.isActive) {
-                        OpsQuietButton(
+                        OpsOutlinedButton(
                             text = if (isBusy) "Stopping..." else "Stop",
                             icon = Icons.Rounded.Stop,
-                            color = MaterialTheme.colorScheme.onSurface,
                             enabled = !inProgress,
                             onClick = onStop,
                         )
@@ -601,19 +595,20 @@ private fun ContainerRow(
     onLogs: () -> Unit,
     onUpdate: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     val sem = LocalLabSemanticColors.current
     val hasUpdate = updateInfo?.status == ImageUpdateStatus.UPDATE_AVAILABLE
     val dotColor = when {
         isBusy -> sem.warning
         container.isRunning -> sem.ok
         container.state.equals("paused", ignoreCase = true) -> sem.warning
-        else -> MaterialTheme.colorScheme.error
+        else -> cs.error
     }
 
     OpsPanel(loading = isBusy) {
         Column(
-            modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -621,44 +616,50 @@ private fun ContainerRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 ) {
-                    OpsStatusDot(color = dotColor)
+                    OpsStatusDot(color = dotColor, size = 8.dp)
                     Text(
                         text = container.name,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (updateInfo != null && updateInfo.status != ImageUpdateStatus.UNKNOWN) {
-                        val (lbl, col) = when (updateInfo.status) {
-                            ImageUpdateStatus.UPDATE_AVAILABLE -> "Update" to sem.warning
-                            ImageUpdateStatus.UP_TO_DATE -> "Up to date" to sem.ok
-                            ImageUpdateStatus.ERROR -> "Check failed" to MaterialTheme.colorScheme.error
-                            ImageUpdateStatus.UNKNOWN -> "" to MaterialTheme.colorScheme.onSurfaceVariant
+                        when (updateInfo.status) {
+                            ImageUpdateStatus.UPDATE_AVAILABLE -> OpsTag("Update", sem.warning, containerColor = sem.warningContainer)
+                            ImageUpdateStatus.UP_TO_DATE -> OpsTag("Up to date", sem.ok, containerColor = sem.okContainer)
+                            ImageUpdateStatus.ERROR -> OpsTag("Check failed", cs.onErrorContainer, containerColor = cs.errorContainer)
+                            ImageUpdateStatus.UNKNOWN -> Unit
                         }
-                        if (lbl.isNotEmpty()) OpsTag(label = lbl, color = col)
                     }
                     if (container.criticality != CriticalityKind.NONE) {
                         OpsTag(
                             label = container.criticality.label,
-                            color = if (container.criticality.blocksSelfUpdate) MaterialTheme.colorScheme.onSurfaceVariant else sem.warning,
+                            color = if (container.criticality.blocksSelfUpdate) cs.onSurfaceVariant else sem.warning,
+                            containerColor = if (container.criticality.blocksSelfUpdate) cs.surfaceContainerHigh else sem.warningContainer,
                         )
                     }
                 }
             }
             Text(
                 text = container.image,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                ),
+                color = cs.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 15.dp),
+                modifier = Modifier.padding(start = 18.dp),
             )
             val statusMeta = buildString {
                 append(container.state.replaceFirstChar { it.uppercase() })
@@ -667,40 +668,35 @@ private fun ContainerRow(
             }
             Text(
                 text = statusMeta,
-                style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp)),
+                style = tabularStyle(MaterialTheme.typography.labelSmall),
                 color = if (!isBusy && !container.isRunning && !container.state.equals("paused", ignoreCase = true)) {
-                    MaterialTheme.colorScheme.error
+                    cs.error
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    cs.onSurfaceVariant
                 },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 15.dp),
+                modifier = Modifier.padding(start = 18.dp),
             )
             if (updateInfo?.status == ImageUpdateStatus.ERROR || updateInfo?.status == ImageUpdateStatus.UNKNOWN) {
                 Text(
                     text = updateInfo.message,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (updateInfo.status == ImageUpdateStatus.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (updateInfo.status == ImageUpdateStatus.ERROR) cs.error else cs.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 15.dp),
+                    modifier = Modifier.padding(start = 18.dp),
                 )
             }
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                modifier = Modifier.padding(top = 6.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-            )
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 if (container.isRunning) {
-                    OpsQuietButton(
+                    OpsOutlinedButton(
                         text = "Stop",
                         icon = Icons.Rounded.Stop,
-                        color = MaterialTheme.colorScheme.onSurface,
                         enabled = !isBusy,
                         onClick = onStop,
                     )
@@ -710,6 +706,14 @@ private fun ContainerRow(
                         icon = Icons.Rounded.PlayArrow,
                         enabled = !isBusy,
                         onClick = onStart,
+                    )
+                }
+                if (!container.criticality.blocksSelfUpdate && hasUpdate) {
+                    OpsPrimaryButton(
+                        text = "Update",
+                        icon = Icons.Rounded.SystemUpdateAlt,
+                        enabled = !isBusy,
+                        onClick = onUpdate,
                     )
                 }
                 OpsQuietButton(
@@ -727,16 +731,8 @@ private fun ContainerRow(
                     OpsQuietButton(
                         text = ":${container.preferredWebPort}",
                         icon = Icons.Rounded.OpenInBrowser,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = cs.primary,
                         onClick = { onOpenWeb(webUrl) },
-                    )
-                }
-                if (!container.criticality.blocksSelfUpdate && hasUpdate) {
-                    OpsPrimaryButton(
-                        text = "Update",
-                        icon = Icons.Rounded.SystemUpdateAlt,
-                        enabled = !isBusy,
-                        onClick = onUpdate,
                     )
                 }
             }

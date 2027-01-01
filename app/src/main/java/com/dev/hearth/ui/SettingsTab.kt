@@ -45,7 +45,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -89,7 +88,7 @@ fun SettingsTab(
         if (sec.openWrtPassword.isNotBlank() || sec.openWrtSshPrivateKey.isNotBlank()) add("OpenWrt")
     }.ifEmpty { listOf("Not set") }.joinToString(" · ")
 
-    val paletteLabel = if (state.dynamicColor) "Material You" else "Graphite"
+    val paletteLabel = if (state.dynamicColor) "Material You" else "Warm Hearth"
     val alertsStatus = if (!state.notificationSettings.anyEnabled) {
         "Off"
     } else {
@@ -119,90 +118,97 @@ fun SettingsTab(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        SectionLabel("Services", modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
+        SectionLabel("Services", modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
         OpsPanel {
-            SettingsNavRow(
-                icon = Icons.Rounded.PlaylistAddCheck,
-                title = "Setup wizard",
-                subtitle = "Guided scan, URLs, credentials, and alerts",
-                onClick = vm::openSetupWizard,
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.Radar,
-                title = "LAN discovery",
-                subtitle = discoveryStatus,
-                onClick = { activeSheet = SettingsSheetKind.DISCOVERY },
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.Lan,
-                title = "Nodes & web UIs",
-                subtitle = "$nodeCount/5 configured",
-                onClick = { activeSheet = SettingsSheetKind.NODES },
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.Inventory2,
-                title = "Docker (Portainer)",
-                subtitle = portainerStatus,
-                onClick = { activeSheet = SettingsSheetKind.PORTAINER },
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.Dns,
-                title = "DNS servers",
-                subtitle = "$dnsCount/2 configured",
-                onClick = { activeSheet = SettingsSheetKind.DNS },
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.Terminal,
-                title = "OpenWrt & SSH",
-                subtitle = openWrtSshStatus,
-                onClick = { activeSheet = SettingsSheetKind.OPENWRT_SSH },
-            )
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                SettingsNavRow(
+                    icon = Icons.Rounded.PlaylistAddCheck,
+                    title = "Setup wizard",
+                    subtitle = "Guided scan, URLs, credentials, and alerts",
+                    highlight = true,
+                    onClick = vm::openSetupWizard,
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Radar,
+                    title = "LAN discovery",
+                    subtitle = discoveryStatus,
+                    onClick = { activeSheet = SettingsSheetKind.DISCOVERY },
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Lan,
+                    title = "Nodes & web UIs",
+                    subtitle = "$nodeCount/5 configured",
+                    onClick = { activeSheet = SettingsSheetKind.NODES },
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Inventory2,
+                    title = "Docker (Portainer)",
+                    subtitle = portainerStatus,
+                    onClick = { activeSheet = SettingsSheetKind.PORTAINER },
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Dns,
+                    title = "DNS servers",
+                    subtitle = "$dnsCount/2 configured",
+                    onClick = { activeSheet = SettingsSheetKind.DNS },
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Terminal,
+                    title = "OpenWrt & SSH",
+                    subtitle = openWrtSshStatus,
+                    onClick = { activeSheet = SettingsSheetKind.OPENWRT_SSH },
+                )
+            }
         }
 
         SectionLabel("Preferences")
         OpsPanel {
-            SettingsNavRow(
-                icon = Icons.Rounded.Palette,
-                title = "Appearance",
-                subtitle = "${state.themePreference.label} · $paletteLabel",
-                onClick = { activeSheet = SettingsSheetKind.APPEARANCE },
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.Notifications,
-                title = "Alerts",
-                subtitle = alertsStatus,
-                onClick = { activeSheet = SettingsSheetKind.ALERTS },
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.Lock,
-                title = "Security & lock",
-                subtitle = lockStatus,
-                onClick = { activeSheet = SettingsSheetKind.SECURITY },
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.Save,
-                title = "Backup & restore",
-                subtitle = "AES-256-GCM encrypted file",
-                onClick = { activeSheet = SettingsSheetKind.BACKUP },
-            )
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                SettingsNavRow(
+                    icon = Icons.Rounded.Palette,
+                    title = "Appearance",
+                    subtitle = "${state.themePreference.label} · $paletteLabel",
+                    onClick = { activeSheet = SettingsSheetKind.APPEARANCE },
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = "Alerts",
+                    subtitle = alertsStatus,
+                    onClick = { activeSheet = SettingsSheetKind.ALERTS },
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Lock,
+                    title = "Security & lock",
+                    subtitle = lockStatus,
+                    onClick = { activeSheet = SettingsSheetKind.SECURITY },
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Save,
+                    title = "Backup & restore",
+                    subtitle = "AES-256-GCM encrypted file",
+                    onClick = { activeSheet = SettingsSheetKind.BACKUP },
+                )
+            }
         }
 
         SectionLabel("About")
         OpsPanel {
-            SettingsNavRow(
-                icon = Icons.Rounded.Info,
-                title = "Hearth",
-                subtitle = "v${BuildConfig.VERSION_NAME} · Keystore vault & notes",
-                onClick = { activeSheet = SettingsSheetKind.ABOUT },
-            )
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                SettingsNavRow(
+                    icon = Icons.Rounded.Info,
+                    title = "Hearth",
+                    subtitle = "v${BuildConfig.VERSION_NAME} · Keystore vault & notes",
+                    onClick = { activeSheet = SettingsSheetKind.ABOUT },
+                )
+            }
         }
 
         Box(modifier = Modifier.height(20.dp + LocalBottomBarPadding.current))
@@ -226,8 +232,8 @@ fun SettingsTab(
 @Composable
 private fun SettingsDivider() {
     HorizontalDivider(
-        modifier = Modifier.padding(start = 52.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        modifier = Modifier.padding(start = 68.dp, end = 16.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
     )
 }
 
@@ -236,35 +242,39 @@ private fun SettingsNavRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    highlight: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 58.dp)
+            .heightIn(min = 64.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(22.dp),
+        HearthIconBadge(
+            icon = icon,
+            containerColor = if (highlight) cs.primaryContainer else cs.surfaceContainerHigh,
+            iconTint = if (highlight) cs.onPrimaryContainer else cs.primary,
+            size = 40.dp,
+            iconSize = 20.dp,
+            cornerRadius = 12.dp,
         )
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleSmall,
+                color = cs.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
                 style = tabularStyle(MaterialTheme.typography.bodySmall),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = cs.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -272,7 +282,7 @@ private fun SettingsNavRow(
         Icon(
             imageVector = Icons.Rounded.ChevronRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
             modifier = Modifier.size(18.dp),
         )
     }
@@ -289,7 +299,7 @@ internal fun UrlField(
         value = value,
         onValueChange = onValueChange,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         label = { Text(label) },
         placeholder = { Text(placeholder) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -308,7 +318,7 @@ internal fun SecretField(
         value = value,
         onValueChange = onValueChange,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         label = { Text(label) },
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),

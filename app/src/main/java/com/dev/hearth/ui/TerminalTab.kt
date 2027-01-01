@@ -51,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -61,12 +62,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -225,6 +225,8 @@ fun TerminalTab(
     val lifecycleOwner = LocalLifecycleOwner.current
     val cs = MaterialTheme.colorScheme
     val sem = LocalLabSemanticColors.current
+    val isDarkTerminal = cs.background.luminance() < 0.5f
+    val terminalCanvas = if (isDarkTerminal) cs.surfaceContainerLowest else cs.surface
     // Observe SshSessionHub locally so high-frequency PTY output never recomposes sibling tabs.
     val sshState by SshSessionHub.state.collectAsState()
     val ssh = sshState
@@ -298,32 +300,31 @@ fun TerminalTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(cs.background)
+            .background(terminalCanvas)
             .imePadding(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(cs.surfaceContainer),
+                .background(cs.background),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OpsStatusDot(color = statusColor)
+                    OpsStatusDot(color = statusColor, size = 8.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = ssh.targetLabel.ifBlank { resolvedTarget ?: "${activeProfile.label} Terminal" },
                             style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
-                            fontWeight = FontWeight.SemiBold,
                             color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -335,23 +336,20 @@ fun TerminalTab(
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OpsIconButton(
+                        icon = Icons.Rounded.History,
+                        contentDescription = "Command history",
                         onClick = { showHistorySheet = true },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .semantics { contentDescription = "Command history" },
-                    ) {
-                        Icon(Icons.Rounded.History, contentDescription = null, tint = cs.onSurfaceVariant)
-                    }
-                    IconButton(
+                    )
+                    OpsIconButton(
+                        icon = Icons.Rounded.Bolt,
+                        contentDescription = "Quick commands",
                         onClick = { showQuickSheet = true },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .semantics { contentDescription = "Quick commands" },
-                    ) {
-                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = cs.onSurfaceVariant)
-                    }
+                    )
                     if (ssh.connected || ssh.connecting) {
                         OpsQuietButton(
                             text = "Stop",
@@ -371,11 +369,8 @@ fun TerminalTab(
                 )
             }
         }
+
         Box(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = cs.outlineVariant.copy(alpha = 0.7f),
-            )
             OpsOverlayProgress(
                 visible = ssh.connecting,
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -398,26 +393,19 @@ fun TerminalTab(
                         Column(
                             modifier = Modifier.widthIn(max = 320.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(cs.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Terminal,
-                                    contentDescription = null,
-                                    tint = cs.primary,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
+                            HearthIconBadge(
+                                icon = Icons.Rounded.Terminal,
+                                containerColor = cs.primaryContainer,
+                                iconTint = cs.onPrimaryContainer,
+                                size = 56.dp,
+                                iconSize = 26.dp,
+                                cornerRadius = 18.dp,
+                            )
                             Text(
                                 text = resolvedTarget ?: "${activeProfile.label} SSH",
                                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
-                                fontWeight = FontWeight.SemiBold,
                                 color = cs.onBackground,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
@@ -426,15 +414,15 @@ fun TerminalTab(
                             Text(
                                 text = when {
                                     ssh.error != null -> ssh.error
-                                    !hasSshCreds || resolvedTarget == null -> "Configure SSH credentials in Settings -> OpenWrt & SSH."
-                                    else -> "Ready to open an interactive shell. Use the top bar for History and Quick Commands."
+                                    !hasSshCreds || resolvedTarget == null -> "Configure SSH credentials in Settings > OpenWrt & SSH."
+                                    else -> "Ready for an interactive shell. Use the top bar for command history and quick commands."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (ssh.error != null) cs.error else cs.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                 verticalArrangement = Arrangement.Center,
                             ) {
                                 if (!hasSshCreds || resolvedTarget == null) {
@@ -448,9 +436,8 @@ fun TerminalTab(
                                         onClick = { connectWithNotif(null) },
                                     )
                                 }
-                                OpsQuietButton(
+                                OpsOutlinedButton(
                                     text = "External SSH",
-                                    color = cs.onSurfaceVariant,
                                     onClick = {
                                         HearthFormat.openSshClient(context, rawSshTarget, fallbackUrl)
                                             .onFailure { err -> vm.postNotice(err.message ?: "Failed to open SSH app.") }
@@ -494,10 +481,9 @@ fun TerminalTab(
                 }
                 else -> {
                     // Soft-wrap inside verticalScroll; two-finger pinch adjusts font size without blocking scroll or copy.
-                    val isDarkTerminal = (0.299f * cs.background.red + 0.587f * cs.background.green + 0.114f * cs.background.blue) < 0.5f
-                    val renderedOutput = remember(ssh.styledOutput, ssh.output, cs.onBackground, cs.background, isDarkTerminal) {
+                    val renderedOutput = remember(ssh.styledOutput, ssh.output, cs.onBackground, terminalCanvas, isDarkTerminal) {
                         if (ssh.styledOutput.isNotEmpty()) {
-                            buildTerminalAnnotatedString(ssh.styledOutput, cs.onBackground, cs.background, isDarkTerminal)
+                            buildTerminalAnnotatedString(ssh.styledOutput, cs.onBackground, terminalCanvas, isDarkTerminal)
                         } else {
                             AnnotatedString(ssh.output.ifEmpty { "Session open. Waiting for output..." })
                         }
@@ -548,14 +534,14 @@ fun TerminalTab(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .verticalScroll(vScroll)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                             ) {
                                 Text(
                                     text = renderedOutput,
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = fontSizeSp.sp,
-                                        lineHeight = (fontSizeSp * 1.4f).sp,
+                                        lineHeight = (fontSizeSp * 1.45f).sp,
                                     ),
                                     color = cs.onBackground,
                                     modifier = Modifier.fillMaxWidth(),
@@ -568,13 +554,13 @@ fun TerminalTab(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(10.dp),
+                                    .padding(12.dp),
                             ) {
                                 Text(
                                     text = String.format(java.util.Locale.US, "%.1f sp", fontSizeSp),
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                     color = cs.onSurface,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 )
                             }
                         }
@@ -584,47 +570,44 @@ fun TerminalTab(
         }
 
         if (ssh.error != null && ssh.output.isNotEmpty()) {
-            Surface(color = cs.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Surface(color = cs.errorContainer, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = ssh.error,
                         style = MaterialTheme.typography.labelSmall,
-                        color = cs.error,
+                        color = cs.onErrorContainer,
                         modifier = Modifier.weight(1f).padding(end = 8.dp),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     OpsQuietButton(
                         text = "Reconnect",
-                        color = cs.primary,
+                        color = cs.onErrorContainer,
                         onClick = { connectWithNotif(ssh.initialCommand) },
                     )
                 }
             }
         }
 
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = cs.outlineVariant.copy(alpha = 0.7f),
-        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(cs.surfaceContainer)
-                .padding(bottom = 8.dp + LocalBottomBarPadding.current),
+                .background(cs.background)
+                .padding(top = 6.dp, bottom = 8.dp + LocalBottomBarPadding.current),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TerminalKey("Ctrl+C", ssh.connected) { vm.sendSshRaw(byteArrayOf(0x03)) }
@@ -640,8 +623,8 @@ fun TerminalTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 6.dp, top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OutlinedTextField(
@@ -649,7 +632,7 @@ fun TerminalTab(
                     onValueChange = { input = it },
                     enabled = ssh.connected,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     singleLine = true,
                     placeholder = {
                         Text(
@@ -666,48 +649,58 @@ fun TerminalTab(
                     keyboardActions = KeyboardActions(onSend = { submitInput(input) }),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = cs.primary,
-                        unfocusedBorderColor = cs.outlineVariant.copy(alpha = 0.7f),
-                        disabledBorderColor = cs.outlineVariant.copy(alpha = 0.4f),
-                        focusedContainerColor = cs.background,
-                        unfocusedContainerColor = cs.background,
-                        disabledContainerColor = cs.background,
+                        unfocusedBorderColor = Color.Transparent,
+                        disabledBorderColor = Color.Transparent,
+                        focusedContainerColor = cs.surface,
+                        unfocusedContainerColor = cs.surfaceContainerHigh,
+                        disabledContainerColor = cs.surfaceContainerHigh.copy(alpha = 0.55f),
                         cursorColor = cs.primary,
                         focusedTextColor = cs.onSurface,
                         unfocusedTextColor = cs.onSurface,
                         disabledTextColor = cs.onSurfaceVariant,
                     ),
                 )
-                IconButton(
+                Surface(
                     onClick = { submitInput(input) },
                     enabled = ssh.connected,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .semantics { contentDescription = "Send SSH command" },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (ssh.connected) cs.primary else cs.surfaceContainerHigh,
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = null,
-                        tint = if (ssh.connected) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.45f),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = null,
+                            tint = if (ssh.connected) cs.onPrimary else cs.onSurfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }
     }
 
     if (showHistorySheet) {
-        ModalBottomSheet(onDismissRequest = { showHistorySheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = cs.surfaceContainerLow,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(start = 18.dp, end = 18.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Command history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Command history", style = MaterialTheme.typography.titleLarge)
                     if (state.sshHistory.isNotEmpty()) {
                         OpsQuietButton(
                             text = "Clear all",
@@ -736,7 +729,7 @@ fun TerminalTab(
                                             input = cmd
                                             showHistorySheet = false
                                         }
-                                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
@@ -744,7 +737,7 @@ fun TerminalTab(
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f).padding(end = 4.dp),
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp),
                                     )
                                     IconButton(
                                         onClick = {
@@ -764,11 +757,14 @@ fun TerminalTab(
                                             .size(44.dp)
                                             .semantics { contentDescription = "Remove $cmd" },
                                     ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.Close, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
                                     }
                                 }
                                 if (idx < state.sshHistory.lastIndex) {
-                                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.6f))
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        color = cs.outlineVariant.copy(alpha = 0.45f),
+                                    )
                                 }
                             }
                         }
@@ -779,15 +775,20 @@ fun TerminalTab(
     }
 
     if (showQuickSheet) {
-        ModalBottomSheet(onDismissRequest = { showQuickSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showQuickSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = cs.surfaceContainerLow,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(start = 18.dp, end = 18.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("${activeProfile.label} quick commands", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                OpsPanel {
+                Text("${activeProfile.label} quick commands", style = MaterialTheme.typography.titleLarge)
+                OpsPanel(modifier = Modifier.weight(1f, fill = false)) {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         quickCommands.forEachIndexed { idx, item ->
                             Column(
@@ -798,21 +799,33 @@ fun TerminalTab(
                                         if (ssh.connected) vm.sendSshLine(item.command, recordHistory = true)
                                         else connectWithNotif(item.command)
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    item.command,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
-                                    color = cs.primary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Text(item.title, style = MaterialTheme.typography.titleSmall)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = cs.surfaceContainerLow,
+                                ) {
+                                    Text(
+                                        item.command,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.5.sp,
+                                        ),
+                                        color = cs.primary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
                                 Text(item.note, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                             }
                             if (idx < quickCommands.lastIndex) {
-                                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.6f))
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    color = cs.outlineVariant.copy(alpha = 0.45f),
+                                )
                             }
                         }
                     }
@@ -839,25 +852,24 @@ private fun TerminalKey(
     onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 44.dp, minWidth = 44.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.defaultMinSize(minHeight = 44.dp, minWidth = 44.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = cs.surfaceContainerHigh,
     ) {
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = cs.surfaceContainerHigh,
+        Box(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
+                style = MaterialTheme.typography.labelMedium.copy(
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                 ),
                 color = if (enabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             )
         }
     }

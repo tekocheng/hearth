@@ -4,23 +4,26 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -35,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,13 +96,15 @@ fun SetupWizardSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -109,8 +115,7 @@ fun SetupWizardSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Setup wizard",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleLarge,
                     )
                     Text(
                         text = "Step ${step + 1} of ${WIZARD_STEP_TITLES.size} · ${WIZARD_STEP_TITLES[step]}",
@@ -125,10 +130,23 @@ fun SetupWizardSheet(
                 )
             }
 
-            LinearProgressIndicator(
-                progress = { (step + 1).toFloat() / WIZARD_STEP_TITLES.size },
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-            )
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                WIZARD_STEP_TITLES.indices.forEach { idx ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (idx <= step) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            ),
+                    )
+                }
+            }
 
             Column(
                 modifier = Modifier
@@ -148,7 +166,7 @@ fun SetupWizardSheet(
                             value = extraSubnet,
                             onValueChange = { extraSubnet = it },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(14.dp),
                             label = { Text("Extra subnet (optional)") },
                             placeholder = { Text("192.168.100") },
                             singleLine = true,
@@ -283,7 +301,7 @@ fun SetupWizardSheet(
                                     value = draftConfig.adGuardUsername,
                                     onValueChange = { draftConfig = draftConfig.copy(adGuardUsername = it) },
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     label = { Text("AdGuard Home username") },
                                     singleLine = true,
                                 )
@@ -294,7 +312,7 @@ fun SetupWizardSheet(
                                     value = draftConfig.openWrtUsername,
                                     onValueChange = { draftConfig = draftConfig.copy(openWrtUsername = it) },
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     label = { Text("OpenWrt username") },
                                     singleLine = true,
                                 )
@@ -305,7 +323,7 @@ fun SetupWizardSheet(
                                     value = draftConfig.armbianSshTarget,
                                     onValueChange = { draftConfig = draftConfig.copy(armbianSshTarget = it) },
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     label = { Text("Armbian SSH target (optional)") },
                                     placeholder = { Text("root@192.168.1.10") },
                                     singleLine = true,

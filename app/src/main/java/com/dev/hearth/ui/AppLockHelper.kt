@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -17,14 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,8 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -147,6 +141,7 @@ fun AppLockOverlay(
     errorMessage: String?,
     onUnlock: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -155,64 +150,62 @@ fun AppLockOverlay(
                 indication = null,
                 onClick = {},
             ),
-        color = MaterialTheme.colorScheme.background,
+        color = cs.background,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 28.dp),
+                .padding(horizontal = 24.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Column(
-                modifier = Modifier.widthIn(max = 320.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            OpsPanel(
+                modifier = Modifier.widthIn(max = 360.dp),
+                cornerRadius = 24.dp,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center,
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp),
+                    HearthIconBadge(
+                        icon = Icons.Rounded.Lock,
+                        containerColor = cs.primaryContainer,
+                        iconTint = cs.onPrimaryContainer,
+                        size = 56.dp,
+                        iconSize = 26.dp,
+                        cornerRadius = 18.dp,
                     )
-                }
-                Text(
-                    text = "Hearth is locked",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = "Unlock with biometrics or your device screen lock to view your servers.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                if (!errorMessage.isNullOrBlank()) {
                     Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        text = "Hearth is locked",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = cs.onSurface,
                         textAlign = TextAlign.Center,
                     )
+                    Text(
+                        text = "Unlock with biometrics or your device screen lock to view your servers.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (!errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.error,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    OpsPrimaryButton(
+                        text = "Unlock",
+                        icon = Icons.Rounded.Fingerprint,
+                        onClick = onUnlock,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                    )
                 }
-                OpsPrimaryButton(
-                    text = "Unlock",
-                    icon = Icons.Rounded.Fingerprint,
-                    onClick = onUnlock,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                )
             }
         }
     }

@@ -69,20 +69,21 @@ private fun SettingsModalSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleLarge,
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
@@ -101,7 +102,7 @@ private fun SettingsModalSheet(
                 content = content,
             )
             if (footer != null) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 footer()
             }
         }
@@ -125,7 +126,7 @@ internal fun LanDiscoverySheet(
             value = extraSubnet,
             onValueChange = { extraSubnet = it },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(14.dp),
             label = { Text("Extra subnet (optional)") },
             placeholder = { Text("192.168.100") },
             singleLine = true,
@@ -310,7 +311,7 @@ internal fun PortainerSettingsSheet(
             value = endpointIdText,
             onValueChange = { endpointIdText = it.filter(Char::isDigit) },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(14.dp),
             label = { Text("Endpoint ID (optional, blank = auto)") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             singleLine = true,
@@ -361,7 +362,7 @@ internal fun DnsSettingsSheet(
             value = draftConfig.adGuardUsername,
             onValueChange = { draftConfig = draftConfig.copy(adGuardUsername = it) },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(14.dp),
             label = { Text("AdGuard Home username") },
             singleLine = true,
         )
@@ -451,7 +452,7 @@ internal fun OpenWrtSshSettingsSheet(
             value = draftConfig.openWrtUsername,
             onValueChange = { draftConfig = draftConfig.copy(openWrtUsername = it) },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(14.dp),
             label = { Text("OpenWrt username") },
             singleLine = true,
         )
@@ -559,7 +560,7 @@ internal fun AppearanceSettingsSheet(
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Dynamic color (Material You)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                 Text(
-                    "Applies to all tabs including Terminal. Off uses Graphite + Teal.",
+                    "Applies across all tabs including Terminal. Off uses Warm Hearth (Ember & Stone).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -895,16 +896,35 @@ internal fun BackupRestoreSheet(
 
 @Composable
 internal fun AboutSettingsSheet(onDismiss: () -> Unit) {
+    val notes = listOf(
+        "Secrets are encrypted with Android Keystore AES-256-GCM (cloud backups disabled).",
+        "Plain HTTP is restricted to private LAN IPs, .lan/.home.arpa, or Tailscale.",
+        "Pi-hole v6 requires an App Password when 2FA is enabled. Update Pi-hole and AdGuard separately.",
+        "SSH credentials are encrypted via Keystore and host keys are pinned with TOFU.",
+        "First-run GitHub owner token is discarded immediately after verifying ownership.",
+    )
     SettingsModalSheet(
         title = "About Hearth",
         subtitle = "Version ${BuildConfig.VERSION_NAME}",
         onDismiss = onDismiss,
     ) {
-        Text("1. Secrets are encrypted with Android Keystore AES-256-GCM (backups disabled).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("2. Plain HTTP is restricted to private LAN IPs, .lan/.home.arpa, or Tailscale.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("3. Pi-hole v6 requires an App Password when 2FA is enabled. Update Pi-hole and AdGuard separately.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("4. SSH credentials are encrypted via Keystore and host keys are pinned with TOFU.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("5. First-run GitHub owner token is discarded immediately after verifying ownership.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OpsPanel {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                notes.forEachIndexed { idx, line ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    }
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -965,7 +985,7 @@ private fun SshProfileForm(
             value = targetValue,
             onValueChange = onTargetChange,
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(14.dp),
             label = { Text(targetLabel) },
             placeholder = { Text(targetPlaceholder) },
             singleLine = true,
@@ -1019,7 +1039,7 @@ private fun SshProfileForm(
                     value = privateKeyValue,
                     onValueChange = onPrivateKeyChange,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(14.dp),
                     label = { Text(privateKeyLabel) },
                     placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") },
                     maxLines = 8,

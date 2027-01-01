@@ -5,6 +5,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -15,58 +16,76 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dev.hearth.data.model.TerminalStyle
 
-// Graphite + Mineral Teal palette paired with soft tonal surface steps inspired by KernelSU/Miuix.
+// Warm Hearth (Ember & Stone): warm architectural stone neutrals paired with one terracotta ember accent.
 private val HearthLightColors = lightColorScheme(
-    primary = Color(0xFF0E6B67),
+    primary = Color(0xFFA63D16),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFD6ECEA),
-    onPrimaryContainer = Color(0xFF0A4B48),
-    secondary = Color(0xFF495460),
+    primaryContainer = Color(0xFFF8DCCF),
+    onPrimaryContainer = Color(0xFF4F1A06),
+    secondary = Color(0xFF57524C),
     onSecondary = Color(0xFFFFFFFF),
-    background = Color(0xFFF1F3F6),
-    onBackground = Color(0xFF151A1F),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF151A1F),
-    surfaceVariant = Color(0xFFE4E9EE),
-    onSurfaceVariant = Color(0xFF495460),
-    surfaceContainerLow = Color(0xFFF8F9FB),
-    surfaceContainer = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFE9EDF2),
-    surfaceContainerHighest = Color(0xFFDEE4EB),
-    outline = Color(0xFF6B7682),
-    outlineVariant = Color(0xFFD6DDE4),
-    error = Color(0xFFB42318),
+    secondaryContainer = Color(0xFFE7E1D8),
+    onSecondaryContainer = Color(0xFF2B2723),
+    tertiary = Color(0xFF16653E),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFD5EFE0),
+    onTertiaryContainer = Color(0xFF0A3820),
+    background = Color(0xFFF5F2EC),
+    onBackground = Color(0xFF1B1917),
+    surface = Color(0xFFFBF9F5),
+    onSurface = Color(0xFF1B1917),
+    surfaceVariant = Color(0xFFEAE4DC),
+    onSurfaceVariant = Color(0xFF57524C),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF3EFE8),
+    surfaceContainer = Color(0xFFFBF9F5),
+    surfaceContainerHigh = Color(0xFFEBE6DE),
+    surfaceContainerHighest = Color(0xFFE2DCD2),
+    outline = Color(0xFF736C63),
+    outlineVariant = Color(0xFFDCD5CA),
+    error = Color(0xFFB0231B),
     onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFCE4E2),
-    onErrorContainer = Color(0xFF4A0F0A),
+    errorContainer = Color(0xFFFADAD7),
+    onErrorContainer = Color(0xFF5B120E),
 )
 
 private val HearthDarkColors = darkColorScheme(
-    primary = Color(0xFF2FA6A0),
-    onPrimary = Color(0xFF071616),
-    primaryContainer = Color(0xFF173535),
-    onPrimaryContainer = Color(0xFFA0E4E0),
-    secondary = Color(0xFF9AA5B1),
-    onSecondary = Color(0xFF12171B),
-    background = Color(0xFF0D1013),
-    onBackground = Color(0xFFECEFF2),
-    surface = Color(0xFF161B21),
-    onSurface = Color(0xFFECEFF2),
-    surfaceVariant = Color(0xFF202730),
-    onSurfaceVariant = Color(0xFF9AA5B1),
-    surfaceContainerLow = Color(0xFF12161B),
-    surfaceContainer = Color(0xFF161B21),
-    surfaceContainerHigh = Color(0xFF1D242C),
-    surfaceContainerHighest = Color(0xFF252E38),
-    outline = Color(0xFF535E6A),
-    outlineVariant = Color(0xFF252D36),
-    error = Color(0xFFEB6E6B),
-    onError = Color(0xFF290A09),
-    errorContainer = Color(0xFF3E1817),
-    onErrorContainer = Color(0xFFF8CCC9),
+    primary = Color(0xFFEE8255),
+    onPrimary = Color(0xFF1F0D06),
+    primaryContainer = Color(0xFF4A2112),
+    onPrimaryContainer = Color(0xFFFFD6C4),
+    secondary = Color(0xFFB0A89E),
+    onSecondary = Color(0xFF1D1A17),
+    secondaryContainer = Color(0xFF302C27),
+    onSecondaryContainer = Color(0xFFEAE4DB),
+    tertiary = Color(0xFF54C688),
+    onTertiary = Color(0xFF092415),
+    tertiaryContainer = Color(0xFF153A26),
+    onTertiaryContainer = Color(0xFFC5F2D7),
+    background = Color(0xFF11100E),
+    onBackground = Color(0xFFEFECE6),
+    surface = Color(0xFF1A1815),
+    onSurface = Color(0xFFEFECE6),
+    surfaceVariant = Color(0xFF28241F),
+    onSurfaceVariant = Color(0xFFB0A89E),
+    surfaceContainerLowest = Color(0xFF0D0C0A),
+    surfaceContainerLow = Color(0xFF161412),
+    surfaceContainer = Color(0xFF1D1A17),
+    surfaceContainerHigh = Color(0xFF28241F),
+    surfaceContainerHighest = Color(0xFF332E28),
+    outline = Color(0xFF8F877D),
+    outlineVariant = Color(0xFF322D28),
+    error = Color(0xFFF27B74),
+    onError = Color(0xFF2B0907),
+    errorContainer = Color(0xFF481917),
+    onErrorContainer = Color(0xFFFAD2CF),
 )
 
 @Immutable
@@ -74,29 +93,123 @@ data class LabSemanticColors(
     val ok: Color,
     val warning: Color,
     val onOk: Color,
+    val okContainer: Color,
+    val warningContainer: Color,
 )
 
 private val LightSemanticColors = LabSemanticColors(
-    ok = Color(0xFF166534),
-    warning = Color(0xFF8F4B00),
+    ok = Color(0xFF16653E),
+    warning = Color(0xFF8A4606),
     onOk = Color(0xFFFFFFFF),
+    okContainer = Color(0xFFDAF0E3),
+    warningContainer = Color(0xFFF9E6CE),
 )
 
 private val DarkSemanticColors = LabSemanticColors(
-    ok = Color(0xFF49B97D),
-    warning = Color(0xFFE0A64B),
-    onOk = Color(0xFF0A1811),
+    ok = Color(0xFF54C688),
+    warning = Color(0xFFEBB04E),
+    onOk = Color(0xFF092415),
+    okContainer = Color(0xFF163826),
+    warningContainer = Color(0xFF3E2B10),
 )
 
 val LocalLabSemanticColors = staticCompositionLocalOf { LightSemanticColors }
 
-// Rounded card hierarchy: 16dp panels, 12dp nested containers, 10dp controls, 6dp tags.
+// Deliberate shape scale: 24dp hero/sheets, 20dp panels, 14dp recessed wells/inputs, 12dp controls, 8dp status tags.
 private val HearthShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(22.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(24.dp),
+)
+
+// Tuned mobile hierarchy: tighter headline tracking for crisp glanceable telemetry, relaxed body leading.
+private val HearthTypography = Typography(
+    headlineLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.6).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.4).sp,
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.25).sp,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = (-0.1).sp,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.sp,
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.sp,
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.1.sp,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.1.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        letterSpacing = 0.15.sp,
+    ),
 )
 
 @Composable
@@ -117,6 +230,7 @@ fun HearthTheme(
     CompositionLocalProvider(LocalLabSemanticColors provides semantics) {
         MaterialTheme(
             colorScheme = colorScheme,
+            typography = HearthTypography,
             shapes = HearthShapes,
             content = content,
         )
@@ -124,17 +238,17 @@ fun HearthTheme(
 }
 
 private val TerminalAnsiDarkPalette = listOf(
-    Color(0xFF4E555E), Color(0xFFF28B82), Color(0xFF81C995), Color(0xFFFDD663),
-    Color(0xFF8AB4F8), Color(0xFFD7AEFB), Color(0xFF78D9EC), Color(0xFFE3E6EB),
-    Color(0xFF7B838E), Color(0xFFFFA39A), Color(0xFF9EE4B0), Color(0xFFFFE58F),
+    Color(0xFF5A554E), Color(0xFFF28B82), Color(0xFF81C995), Color(0xFFFDD663),
+    Color(0xFF8AB4F8), Color(0xFFD7AEFB), Color(0xFF78D9EC), Color(0xFFE7E2DA),
+    Color(0xFF8C847A), Color(0xFFFFA39A), Color(0xFF9EE4B0), Color(0xFFFFE58F),
     Color(0xFFA8C7FA), Color(0xFFE5C8FF), Color(0xFF9BE7F5), Color(0xFFFFFFFF),
 )
 
 private val TerminalAnsiLightPalette = listOf(
-    Color(0xFF24292F), Color(0xFFCF222E), Color(0xFF1A7F37), Color(0xFF9A6700),
-    Color(0xFF0969DA), Color(0xFF8250DF), Color(0xFF1B7C83), Color(0xFF57606A),
-    Color(0xFF57606A), Color(0xFFA40E26), Color(0xFF116329), Color(0xFF7D4E00),
-    Color(0xFF0550AE), Color(0xFF6639BA), Color(0xFF0A666E), Color(0xFF151A1F),
+    Color(0xFF28241F), Color(0xFFC42B1C), Color(0xFF16653E), Color(0xFF8A4606),
+    Color(0xFF0969DA), Color(0xFF8250DF), Color(0xFF1B7C83), Color(0xFF57524C),
+    Color(0xFF57524C), Color(0xFFA40E26), Color(0xFF115E34), Color(0xFF743A04),
+    Color(0xFF0550AE), Color(0xFF6639BA), Color(0xFF0A666E), Color(0xFF1B1917),
 )
 
 fun resolveTerminalAnsiColor(code: Int, isDark: Boolean): Color {
