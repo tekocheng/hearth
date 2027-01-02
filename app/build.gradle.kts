@@ -35,7 +35,7 @@ android {
     namespace = "com.dev.hearth"
     compileSdk = 37
 
-    val baseVersion = "1.0.1"
+    val baseVersion = "1.0.2"
     val overrideVersionName = System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
     val overrideVersionCode = System.getenv("APP_VERSION_CODE")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 
