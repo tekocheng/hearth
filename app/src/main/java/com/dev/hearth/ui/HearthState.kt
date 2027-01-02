@@ -48,6 +48,7 @@ enum class OpenWrtSection(val label: String) {
 
 enum class DockerFilter(val label: String) {
     ALL("All"),
+    UPDATES("Updates"),
     RUNNING("Running"),
     STOPPED("Stopped"),
     CRITICAL("Critical"),

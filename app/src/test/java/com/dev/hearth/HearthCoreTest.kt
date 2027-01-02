@@ -16,6 +16,7 @@ import com.dev.hearth.data.network.PiholeV6Client
 import com.dev.hearth.data.network.PortainerClient
 import com.dev.hearth.data.network.RegistryUpdateChecker
 import com.dev.hearth.ui.HearthFormat
+import com.dev.hearth.ui.HearthViewModel
 import kotlinx.coroutines.async
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -1544,6 +1545,62 @@ class HearthCoreTest {
 
         val tampered = envelopeText.replaceFirst("\"iterations\":50000", "\"iterations\":50001").toByteArray(Charsets.UTF_8)
         assertThrowsIo { com.dev.hearth.data.storage.HearthBackupCodec.decryptBackup(tampered, "correct-horse-99") }
+    }
+
+    @Test
+    fun dockerUpdateCacheAndAutoCheckPolicyWork() {
+        val sample = mapOf(
+            "c1" to com.dev.hearth.data.model.ImageUpdateInfo(
+                status = ImageUpdateStatus.UPDATE_AVAILABLE,
+                localDigest = "sha256:111",
+                remoteDigest = "sha256:222",
+                message = "Newer image available",
+            ),
+            "c2" to com.dev.hearth.data.model.ImageUpdateInfo(
+                status = ImageUpdateStatus.UP_TO_DATE,
+                localDigest = "sha256:333",
+                remoteDigest = "sha256:333",
+            ),
+        )
+        val encoded = com.dev.hearth.data.storage.HearthStore.encodeCachedDockerUpdates(3, sample)
+        val decoded = com.dev.hearth.data.storage.HearthStore.decodeCachedDockerUpdates(encoded, expectedEndpointId = 3)
+        assertEquals(3 to sample, decoded)
+        assertNull(com.dev.hearth.data.storage.HearthStore.decodeCachedDockerUpdates(encoded, expectedEndpointId = 4))
+        assertNull(com.dev.hearth.data.storage.HearthStore.decodeCachedDockerUpdates("not-json"))
+        val withUnknownStatus = """{"ep":3,"items":{"c1":{"s":"UP_TO_DATE"},"c2":{"s":"REMOVED_STATUS"}}}"""
+        val partial = com.dev.hearth.data.storage.HearthStore.decodeCachedDockerUpdates(withUnknownStatus, expectedEndpointId = 3)
+        assertEquals(1, partial?.second?.size)
+        assertEquals(ImageUpdateStatus.UP_TO_DATE, partial?.second?.get("c1")?.status)
+
+        val interval = HearthViewModel.AUTO_DOCKER_UPDATE_CHECK_INTERVAL_MS
+        val cooldown = HearthViewModel.FAILED_UPDATE_CHECK_COOLDOWN_MS
+        assertTrue(HearthViewModel.shouldAutoCheckDockerUpdates(0L, 5_000L, hasCachedResults = true))
+        assertTrue(HearthViewModel.shouldAutoCheckDockerUpdates(4_000L, 5_000L, hasCachedResults = false))
+        assertFalse(HearthViewModel.shouldAutoCheckDockerUpdates(10_000L, 10_000L + interval - 1L, hasCachedResults = true))
+        assertTrue(HearthViewModel.shouldAutoCheckDockerUpdates(10_000L, 10_000L + interval, hasCachedResults = true))
+        assertTrue(HearthViewModel.shouldAutoCheckDockerUpdates(20_000L, 10_000L, hasCachedResults = true))
+        assertFalse(HearthViewModel.shouldAutoCheckDockerUpdates(0L, 10_000L + cooldown - 1L, hasCachedResults = false, lastFailedMs = 10_000L))
+        assertTrue(HearthViewModel.shouldAutoCheckDockerUpdates(0L, 10_000L + cooldown, hasCachedResults = false, lastFailedMs = 10_000L))
+
+        assertEquals("", HearthViewModel.formatUpdateCheckSummary(emptyMap(), 10))
+        assertEquals("1 container(s) have a newer image.", HearthViewModel.formatUpdateCheckSummary(sample, 2))
+        assertEquals(
+            "All checked images are up to date.",
+            HearthViewModel.formatUpdateCheckSummary(
+                mapOf("c2" to com.dev.hearth.data.model.ImageUpdateInfo(ImageUpdateStatus.UP_TO_DATE)),
+                1,
+            ),
+        )
+        assertEquals(
+            "1 update(s) available, 1 check(s) failed.",
+            HearthViewModel.formatUpdateCheckSummary(
+                mapOf(
+                    "c1" to com.dev.hearth.data.model.ImageUpdateInfo(ImageUpdateStatus.UPDATE_AVAILABLE),
+                    "c2" to com.dev.hearth.data.model.ImageUpdateInfo(ImageUpdateStatus.ERROR),
+                ),
+                2,
+            ),
+        )
     }
 
     private open class FakeHttpUrlConnection(

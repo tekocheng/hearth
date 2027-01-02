@@ -102,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dev.hearth.BuildConfig
 import com.dev.hearth.R
+import com.dev.hearth.data.model.ImageUpdateStatus
 import com.dev.hearth.ui.theme.LocalLabSemanticColors
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -168,6 +169,13 @@ fun HearthRoot(
 
     val onlineDevices = state.devices.count { it.configured && it.online }
     val configuredDevices = state.devices.count { it.configured }
+    val dockerUpdateCount = remember(state.containers, state.imageUpdates) {
+        if (state.containers.isNotEmpty()) {
+            state.containers.count { state.imageUpdates[it.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE }
+        } else {
+            state.imageUpdates.values.count { it.status == ImageUpdateStatus.UPDATE_AVAILABLE }
+        }
+    }
     val isTerminalHeaderHidden by remember(pagerState) {
         derivedStateOf {
             val pos = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
@@ -273,6 +281,7 @@ fun HearthRoot(
                     OpsBottomBar(
                         pagerState = pagerState,
                         sshConnected = state.sshTerminal.connected,
+                        dockerUpdateCount = dockerUpdateCount,
                         onSelect = { target ->
                             vm.selectTab(target)
                             // Scroll directly from tap handler so mid-fling taps override instead of being dropped.
@@ -419,6 +428,7 @@ private fun HearthTopHeader(
 private fun OpsBottomBar(
     pagerState: PagerState,
     sshConnected: Boolean,
+    dockerUpdateCount: Int,
     onSelect: (Int) -> Unit,
 ) {
     val sem = LocalLabSemanticColors.current
@@ -477,11 +487,18 @@ private fun OpsBottomBar(
                         val selected = selection > 0.5f
                         val tint = lerp(cs.onSurfaceVariant, cs.onPrimaryContainer, selection)
                         val iconScale = 1f + 0.06f * selection
+                        val navDescription = when {
+                            idx == 1 && dockerUpdateCount > 0 ->
+                                "${dest.label}, $dockerUpdateCount ${if (dockerUpdateCount == 1) "update" else "updates"} available"
+                            idx == 3 && sshConnected -> "${dest.label}, connected"
+                            else -> dest.label
+                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(24.dp))
+                                .semantics { contentDescription = navDescription }
                                 .clickable(
                                     role = Role.Tab,
                                     onClick = { onSelect(idx) },
@@ -504,6 +521,33 @@ private fun OpsBottomBar(
                                                 scaleY = iconScale
                                             },
                                     )
+                                    // Show count badge on Docker only when pending image updates exist.
+                                    if (idx == 1 && dockerUpdateCount > 0) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .offset(x = 9.dp, y = (-5).dp)
+                                                .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp),
+                                            shape = CircleShape,
+                                            color = sem.warning,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 4.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = if (dockerUpdateCount > 9) "9+" else dockerUpdateCount.toString(),
+                                                    style = tabularStyle(MaterialTheme.typography.labelSmall).copy(
+                                                        fontSize = 9.5.sp,
+                                                        lineHeight = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                    ),
+                                                    color = sem.onWarning,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
                                     // Show active dot only when a live SSH session stays open in the background.
                                     if (idx == 3 && sshConnected) {
                                         OpsStatusDot(

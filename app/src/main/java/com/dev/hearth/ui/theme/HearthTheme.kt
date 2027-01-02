@@ -93,6 +93,7 @@ data class LabSemanticColors(
     val ok: Color,
     val warning: Color,
     val onOk: Color,
+    val onWarning: Color,
     val okContainer: Color,
     val warningContainer: Color,
 )
@@ -101,6 +102,7 @@ private val LightSemanticColors = LabSemanticColors(
     ok = Color(0xFF16653E),
     warning = Color(0xFF8A4606),
     onOk = Color(0xFFFFFFFF),
+    onWarning = Color(0xFFFFFFFF),
     okContainer = Color(0xFFDAF0E3),
     warningContainer = Color(0xFFF9E6CE),
 )
@@ -109,6 +111,7 @@ private val DarkSemanticColors = LabSemanticColors(
     ok = Color(0xFF54C688),
     warning = Color(0xFFEBB04E),
     onOk = Color(0xFF092415),
+    onWarning = Color(0xFF1F1304),
     okContainer = Color(0xFF163826),
     warningContainer = Color(0xFF3E2B10),
 )

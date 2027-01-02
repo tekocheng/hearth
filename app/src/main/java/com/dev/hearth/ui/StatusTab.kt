@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dev.hearth.data.model.DeviceKind
 import com.dev.hearth.data.model.DeviceReachability
+import com.dev.hearth.data.model.ImageUpdateStatus
 import com.dev.hearth.data.model.SshProfile
 import com.dev.hearth.data.network.ArmbianSshClient
 import com.dev.hearth.ui.theme.LocalLabSemanticColors
@@ -437,6 +438,11 @@ fun StatusTab(
             OpsPanel {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     val dockerRunning = state.containers.count { it.isRunning }
+                    val dockerUpdateCount = if (state.containers.isNotEmpty()) {
+                        state.containers.count { state.imageUpdates[it.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE }
+                    } else {
+                        state.imageUpdates.values.count { it.status == ImageUpdateStatus.UPDATE_AVAILABLE }
+                    }
                     val dockerState = when {
                         state.config.portainerUrl.isBlank() || state.secrets.portainerApiKey.isBlank() ->
                             Triple(cs.onSurfaceVariant, "Not configured", false)
@@ -444,7 +450,12 @@ fun StatusTab(
                         state.dockerLoading -> Triple(sem.warning, "Loading...", false)
                         else -> Triple(sem.ok, "$dockerRunning/${state.containers.size} containers running · ${state.stacks.size} stacks", false)
                     }
-                    ServiceLinkRow("Docker (Portainer)", dockerState.second, dockerState.first) { vm.selectTab(1) }
+                    ServiceLinkRow(
+                        title = "Docker (Portainer)",
+                        subtitle = dockerState.second,
+                        statusColor = dockerState.first,
+                        badge = if (dockerUpdateCount > 0) "$dockerUpdateCount ${if (dockerUpdateCount == 1) "update" else "updates"}" else null,
+                    ) { vm.selectTab(1) }
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         color = cs.outlineVariant.copy(alpha = 0.45f),
@@ -835,8 +846,10 @@ private fun ServiceLinkRow(
     title: String,
     subtitle: String,
     statusColor: Color,
+    badge: String? = null,
     onClick: () -> Unit,
 ) {
+    val sem = LocalLabSemanticColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -862,6 +875,13 @@ private fun ServiceLinkRow(
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (badge != null) {
+            OpsTag(
+                label = badge,
+                color = sem.warning,
+                containerColor = sem.warningContainer,
             )
         }
         Icon(

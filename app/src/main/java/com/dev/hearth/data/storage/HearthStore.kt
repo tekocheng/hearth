@@ -7,12 +7,17 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.core.content.edit
 import com.dev.hearth.data.model.AppLockSettings
+import com.dev.hearth.data.model.CachedDockerUpdatesEnvelope
+import com.dev.hearth.data.model.CachedImageUpdateDto
 import com.dev.hearth.data.model.DeviceEndpointConfig
 import com.dev.hearth.data.model.HearthSecrets
+import com.dev.hearth.data.model.ImageUpdateInfo
+import com.dev.hearth.data.model.ImageUpdateStatus
 import com.dev.hearth.data.model.NotificationSettings
 import com.dev.hearth.data.model.SshAuthMode
 import com.dev.hearth.data.model.SshKnownHost
 import com.dev.hearth.data.model.ThemePreference
+import kotlinx.serialization.json.Json
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
@@ -251,6 +256,36 @@ class HearthStore(context: Context) {
         prefs.edit { putLong(KEY_LAST_DOCKER_CHECK_MS, timestampMs) }
     }
 
+    fun getLastUiDockerCheckMs(): Long = synchronized(prefsLock) {
+        prefs.getLong(KEY_LAST_UI_DOCKER_CHECK_MS, 0L)
+    }
+
+    fun saveLastUiDockerCheckMs(timestampMs: Long) = synchronized(prefsLock) {
+        prefs.edit { putLong(KEY_LAST_UI_DOCKER_CHECK_MS, timestampMs) }
+    }
+
+    fun getCachedDockerUpdates(expectedEndpointId: Int? = null): Pair<Int, Map<String, ImageUpdateInfo>>? =
+        synchronized(prefsLock) {
+            val raw = prefs.getString(KEY_CACHED_DOCKER_UPDATES, "").orEmpty()
+            decodeCachedDockerUpdates(raw, expectedEndpointId)
+        }
+
+    fun saveCachedDockerUpdates(endpointId: Int, updates: Map<String, ImageUpdateInfo>) {
+        if (endpointId <= 0) return
+        synchronized(prefsLock) {
+            val encoded = encodeCachedDockerUpdates(endpointId, updates)
+            prefs.edit { putString(KEY_CACHED_DOCKER_UPDATES, encoded) }
+        }
+    }
+
+    fun clearCachedDockerUpdates() = synchronized(prefsLock) {
+        prefs.edit {
+            remove(KEY_CACHED_DOCKER_UPDATES)
+            putLong(KEY_LAST_UI_DOCKER_CHECK_MS, 0L)
+            putLong(KEY_LAST_DOCKER_CHECK_MS, 0L)
+        }
+    }
+
     fun getNotifiedDockerDigests(): Map<String, String> = synchronized(prefsLock) {
         val raw = prefs.getString(KEY_NOTIFIED_DOCKER_DIGESTS, "").orEmpty()
         if (raw.isBlank()) return emptyMap()
@@ -443,7 +478,63 @@ class HearthStore(context: Context) {
         private const val KEY_DHCP_SEEN_INIT = "dhcp_seen_initialized"
         private const val KEY_DHCP_KNOWN_MACS = "dhcp_known_macs"
         private const val KEY_LAST_DOCKER_CHECK_MS = "last_docker_check_ms"
+        private const val KEY_LAST_UI_DOCKER_CHECK_MS = "last_ui_docker_check_ms"
+        private const val KEY_CACHED_DOCKER_UPDATES = "cached_docker_updates"
         private const val KEY_NOTIFIED_DOCKER_DIGESTS = "notified_docker_digests"
+
+        private val cacheJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
+        }
+
+        internal fun encodeCachedDockerUpdates(
+            endpointId: Int,
+            updates: Map<String, ImageUpdateInfo>,
+        ): String {
+            val items = updates.entries
+                .filter { (id, _) -> id.isNotBlank() }
+                .associate { (id, info) ->
+                    id to CachedImageUpdateDto(
+                        s = info.status.name,
+                        l = info.localDigest,
+                        r = info.remoteDigest,
+                        m = info.message,
+                    )
+                }
+            return cacheJson.encodeToString(
+                CachedDockerUpdatesEnvelope.serializer(),
+                CachedDockerUpdatesEnvelope(ep = endpointId, items = items),
+            )
+        }
+
+        internal fun decodeCachedDockerUpdates(
+            raw: String,
+            expectedEndpointId: Int? = null,
+        ): Pair<Int, Map<String, ImageUpdateInfo>>? {
+            if (raw.isBlank()) return null
+            val env = runCatching {
+                cacheJson.decodeFromString(CachedDockerUpdatesEnvelope.serializer(), raw)
+            }.getOrNull() ?: return null
+            if (env.ep <= 0) return null
+            if (expectedEndpointId != null && env.ep != expectedEndpointId) return null
+            val decoded = buildMap {
+                env.items.forEach { (id, dto) ->
+                    val status = ImageUpdateStatus.entries.firstOrNull { it.name == dto.s } ?: return@forEach
+                    if (id.isNotBlank()) {
+                        put(
+                            id,
+                            ImageUpdateInfo(
+                                status = status,
+                                localDigest = dto.l,
+                                remoteDigest = dto.r,
+                                message = dto.m,
+                            ),
+                        )
+                    }
+                }
+            }
+            return env.ep to decoded
+        }
         private const val KEY_OFFLINE_NODES = "offline_nodes"
         private const val KEY_LOCK_ENABLED = "app_lock_enabled"
         private const val KEY_LOCK_AUTO_SECONDS = "app_lock_auto_seconds"

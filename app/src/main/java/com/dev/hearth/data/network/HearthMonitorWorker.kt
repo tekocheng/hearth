@@ -209,6 +209,8 @@ class HearthMonitorWorker(
             }.awaitAll().toMap()
         }
         if (updates.values.any { it.status != ImageUpdateStatus.ERROR }) {
+            store.saveCachedDockerUpdates(epId, updates)
+            store.saveLastUiDockerCheckMs(nowMs)
             store.saveLastDockerCheckMs(nowMs)
         }
         val (freshUpdates, nextNotified) = diffNewDockerUpdates(

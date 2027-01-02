@@ -548,3 +548,17 @@ data class HearthBackupPayload(
     val knownHosts: List<BackupKnownHostDto> = emptyList(),
     val sshHistory: List<String> = emptyList(),
 )
+
+@Serializable
+data class CachedImageUpdateDto(
+    val s: String = "",
+    val l: String = "",
+    val r: String = "",
+    val m: String = "",
+)
+
+@Serializable
+data class CachedDockerUpdatesEnvelope(
+    val ep: Int = 0,
+    val items: Map<String, CachedImageUpdateDto> = emptyMap(),
+)

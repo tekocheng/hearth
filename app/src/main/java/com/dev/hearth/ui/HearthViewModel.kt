@@ -70,6 +70,8 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingSshTestArgs: Pair<DeviceEndpointConfig, HearthSecrets>? = null
     private var scanJob: Job? = null
     private var dockerJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var lastFailedUpdateCheckMs: Long = 0L
     private var deployingPollJob: Job? = null
     private var deployingPollCount: Int = 0
     private var appBackgroundedAtMs: Long = 0L
@@ -77,6 +79,8 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
     private val initialConfig = store.getConfig()
     private val initialLockSettings = store.getAppLockSettings()
     private val initialOwnerVerified = store.isOwnerVerified()
+    private val initialCachedDockerUpdates =
+        store.getCachedDockerUpdates(initialConfig.portainerEndpointId)?.second.orEmpty()
 
     private val _uiState = MutableStateFlow(
         HearthUiState(
@@ -93,6 +97,8 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
             appLockSettings = initialLockSettings,
             isAppLocked = initialLockSettings.enabled,
             showSetupWizard = !store.hasCompletedWizard() && !initialConfig.hasAnyEndpoint(),
+            imageUpdates = initialCachedDockerUpdates,
+            updateCheckStatus = formatUpdateCheckSummary(initialCachedDockerUpdates, 0),
         ),
     )
     val uiState: StateFlow<HearthUiState> = _uiState.asStateFlow()
@@ -250,9 +256,13 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 dockerJob?.cancel()
                 dockerJob = null
+                updateCheckJob?.cancel()
+                updateCheckJob = null
+                lastFailedUpdateCheckMs = 0L
                 deployingPollJob?.cancel()
                 deployingPollJob = null
                 deployingPollCount = 0
+                store.clearCachedDockerUpdates()
                 HearthMonitorScheduler.syncSchedule(getApplication(), restored.notificationSettings)
                 _uiState.update {
                     it.copy(
@@ -317,12 +327,54 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         appBackgroundedAtMs = 0L
         if (relock) {
             _uiState.update { it.copy(isAppLocked = true, appLockError = null) }
+        } else if (_uiState.value.ownerVerified && !_uiState.value.isAppLocked) {
+            syncDockerUpdatesOnResume()
         }
     }
 
     fun unlockApp() {
         appBackgroundedAtMs = 0L
         _uiState.update { it.copy(isAppLocked = false, appLockError = null) }
+        if (_uiState.value.ownerVerified) {
+            syncDockerUpdatesOnResume()
+        }
+    }
+
+    private fun syncDockerUpdatesOnResume() {
+        val state = _uiState.value
+        if (state.config.portainerUrl.isBlank() || state.secrets.portainerApiKey.isBlank()) return
+        val epId = state.activeEndpointId ?: state.config.portainerEndpointId
+        val cached = store.getCachedDockerUpdates(epId)?.second.orEmpty()
+        if (!state.checkingUpdates && cached.isNotEmpty()) {
+            _uiState.update { cur ->
+                val synced = if (cur.containers.isNotEmpty()) {
+                    cached.filterKeys { id -> cur.containers.any { c -> c.id == id } }
+                } else {
+                    cached
+                }
+                if (synced == cur.imageUpdates) {
+                    cur
+                } else {
+                    cur.copy(
+                        imageUpdates = synced,
+                        updateCheckStatus = formatUpdateCheckSummary(synced, cur.containers.size),
+                    )
+                }
+            }
+        }
+        val lastCheck = store.getLastUiDockerCheckMs()
+        if (
+            shouldAutoCheckDockerUpdates(
+                lastCheckMs = lastCheck,
+                nowMs = System.currentTimeMillis(),
+                hasCachedResults = cached.isNotEmpty(),
+                lastFailedMs = lastFailedUpdateCheckMs,
+            ) &&
+            dockerJob?.isActive != true &&
+            !_uiState.value.checkingUpdates
+        ) {
+            refreshDocker(autoCheckIfStale = true)
+        }
     }
 
     fun setAppLockError(message: String?) {
@@ -398,9 +450,13 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
     fun selectPortainerEndpoint(endpointId: Int) {
         dockerJob?.cancel()
         dockerJob = null
+        updateCheckJob?.cancel()
+        updateCheckJob = null
+        lastFailedUpdateCheckMs = 0L
         deployingPollJob?.cancel()
         deployingPollJob = null
         deployingPollCount = 0
+        store.clearCachedDockerUpdates()
         val cfg = _uiState.value.config.copy(portainerEndpointId = endpointId)
         store.saveConfig(cfg)
         _uiState.update {
@@ -438,9 +494,13 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         if (portainerTargetChanged) {
             dockerJob?.cancel()
             dockerJob = null
+            updateCheckJob?.cancel()
+            updateCheckJob = null
+            lastFailedUpdateCheckMs = 0L
             deployingPollJob?.cancel()
             deployingPollJob = null
             deployingPollCount = 0
+            store.clearCachedDockerUpdates()
         }
         _uiState.update {
             val base = it.copy(
@@ -519,20 +579,27 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun checkImageUpdates() {
+    private fun matchesPortainerTarget(cur: HearthUiState, epId: Int, portainerUrl: String): Boolean =
+        (cur.activeEndpointId ?: cur.endpoints.firstOrNull()?.id) == epId &&
+            cur.config.portainerUrl.trim() == portainerUrl
+
+    fun checkImageUpdates(silent: Boolean = false) {
         val state = _uiState.value
         val epId = state.activeEndpointId ?: state.endpoints.firstOrNull()?.id
         if (epId == null) {
-            postNotice("Portainer endpoint not loaded yet. Tap refresh and try again.")
+            if (!silent) postNotice("Portainer endpoint not loaded yet. Tap refresh and try again.")
             return
         }
         if (state.checkingUpdates) return
         val targets = state.containers
         if (targets.isEmpty()) {
-            postNotice("No containers available to check.")
+            if (!silent) postNotice("No containers available to check.")
             return
         }
-        viewModelScope.launch {
+        val requestPortainerUrl = state.config.portainerUrl.trim()
+        updateCheckJob?.cancel()
+        val job = viewModelScope.launch {
+            val myJob = coroutineContext[Job]
             _uiState.update {
                 it.copy(
                     checkingUpdates = true,
@@ -541,11 +608,8 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
             }
             val sem = Semaphore(4)
             val doneCount = AtomicInteger(0)
-            val availCount = AtomicInteger(0)
-            val errCount = AtomicInteger(0)
-            val unknownCount = AtomicInteger(0)
             try {
-                coroutineScope {
+                val results = coroutineScope {
                     targets.map { container ->
                         async {
                             val info = sem.withPermit {
@@ -564,42 +628,53 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                                     )
                                 }
                             }
-                            when (info.status) {
-                                ImageUpdateStatus.UPDATE_AVAILABLE -> availCount.incrementAndGet()
-                                ImageUpdateStatus.ERROR -> errCount.incrementAndGet()
-                                ImageUpdateStatus.UNKNOWN -> unknownCount.incrementAndGet()
-                                ImageUpdateStatus.UP_TO_DATE -> Unit
-                            }
                             val n = doneCount.incrementAndGet()
-                            _uiState.update {
-                                it.copy(
-                                    imageUpdates = it.imageUpdates + (container.id to info),
-                                    updateCheckStatus = "Checking $n/${targets.size} images...",
-                                )
+                            _uiState.update { cur ->
+                                if (!matchesPortainerTarget(cur, epId, requestPortainerUrl)) {
+                                    cur
+                                } else {
+                                    cur.copy(
+                                        imageUpdates = cur.imageUpdates + (container.id to info),
+                                        updateCheckStatus = "Checking $n/${targets.size} images...",
+                                    )
+                                }
                             }
+                            container.id to info
                         }
-                    }.awaitAll()
+                    }.awaitAll().toMap()
                 }
-                val avail = availCount.get()
-                val errs = errCount.get()
-                val unknown = unknownCount.get()
-                val summary = when {
-                    avail > 0 && errs > 0 -> "$avail update(s) available, $errs check(s) failed."
-                    avail > 0 -> "$avail container(s) have a newer image."
-                    errs > 0 && unknown > 0 -> "$errs check(s) failed, $unknown skipped."
-                    errs > 0 -> "$errs image check(s) failed. Retry later."
-                    unknown == targets.size -> "Unable to check digests for these images."
-                    else -> "All checked images are up to date."
+                if (!matchesPortainerTarget(_uiState.value, epId, requestPortainerUrl)) {
+                    return@launch
                 }
-                _uiState.update {
-                    it.copy(
-                        checkingUpdates = false,
-                        updateCheckStatus = summary,
-                    )
+                val nowMs = System.currentTimeMillis()
+                if (results.values.any { it.status != ImageUpdateStatus.ERROR }) {
+                    lastFailedUpdateCheckMs = 0L
+                    store.saveCachedDockerUpdates(epId, results)
+                    store.saveLastUiDockerCheckMs(nowMs)
+                } else {
+                    lastFailedUpdateCheckMs = nowMs
+                }
+                val summary = formatUpdateCheckSummary(results, targets.size)
+                _uiState.update { cur ->
+                    if (!matchesPortainerTarget(cur, epId, requestPortainerUrl)) {
+                        cur
+                    } else {
+                        cur.copy(
+                            imageUpdates = results,
+                            checkingUpdates = false,
+                            updateCheckStatus = summary,
+                        )
+                    }
                 }
             } finally {
-                _uiState.update { if (it.checkingUpdates) it.copy(checkingUpdates = false) else it }
+                if (updateCheckJob == null || updateCheckJob === myJob) {
+                    _uiState.update { if (it.checkingUpdates) it.copy(checkingUpdates = false) else it }
+                }
             }
+        }
+        updateCheckJob = job
+        job.invokeOnCompletion {
+            if (updateCheckJob === job) updateCheckJob = null
         }
     }
 
@@ -633,7 +708,7 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshDocker() {
+    fun refreshDocker(autoCheckIfStale: Boolean = true) {
         dockerJob?.cancel()
         dockerJob = null
         val cfg = _uiState.value.config
@@ -678,20 +753,46 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                     Triple(cJob.await(), sJob.await(), dJob.await())
                 }
                 val freshStacks = stackRes.getOrDefault(emptyList())
+                val cachedFromStore = store.getCachedDockerUpdates(chosenId)?.second
+                var resolvedUpdates: Map<String, ImageUpdateInfo> = emptyMap()
                 _uiState.update {
+                    val baseUpdates = if (it.checkingUpdates) it.imageUpdates else (cachedFromStore ?: it.imageUpdates)
+                    val prunedUpdates = baseUpdates.filterKeys { id -> list.any { c -> c.id == id } }
+                    resolvedUpdates = prunedUpdates
                     it.copy(
                         endpoints = eps,
                         activeEndpointId = chosenId,
                         containers = list,
                         diskSummary = dfRes.getOrNull(),
-                        imageUpdates = it.imageUpdates.filterKeys { id -> list.any { c -> c.id == id } },
+                        imageUpdates = prunedUpdates,
+                        updateCheckStatus = if (it.checkingUpdates) {
+                            it.updateCheckStatus
+                        } else {
+                            formatUpdateCheckSummary(prunedUpdates, list.size)
+                        },
                         stacks = freshStacks,
                         stacksError = stackRes.exceptionOrNull()?.message,
                         dockerLoading = false,
                         dockerError = null,
                     )
                 }
+                if (!_uiState.value.checkingUpdates && cachedFromStore != null && resolvedUpdates.size != cachedFromStore.size) {
+                    store.saveCachedDockerUpdates(chosenId, resolvedUpdates)
+                }
                 scheduleDeployingPollIfNeeded(freshStacks)
+                if (
+                    autoCheckIfStale &&
+                    list.isNotEmpty() &&
+                    !_uiState.value.checkingUpdates &&
+                    shouldAutoCheckDockerUpdates(
+                        lastCheckMs = store.getLastUiDockerCheckMs(),
+                        nowMs = System.currentTimeMillis(),
+                        hasCachedResults = resolvedUpdates.isNotEmpty(),
+                        lastFailedMs = lastFailedUpdateCheckMs,
+                    )
+                ) {
+                    checkImageUpdates(silent = true)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
@@ -1559,24 +1660,69 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         deployingPollJob = viewModelScope.launch {
             delay(DEPLOYING_POLL_INTERVAL_MS)
             deployingPollJob = null
-            refreshDocker()
+            refreshDocker(autoCheckIfStale = false)
         }
     }
 
     override fun onCleared() {
         scanJob?.cancel()
         dockerJob?.cancel()
+        updateCheckJob?.cancel()
         deployingPollJob?.cancel()
         // Keep SshSessionHub alive across Activity/ViewModel recreation; user disconnects explicitly or via notification.
     }
 
     companion object {
         const val STACK_STATUS_DEPLOYING = 3
+        const val AUTO_DOCKER_UPDATE_CHECK_INTERVAL_MS = 60L * 60L * 1000L
+        const val FAILED_UPDATE_CHECK_COOLDOWN_MS = 5L * 60L * 1000L
         private const val DEPLOYING_POLL_INTERVAL_MS = 3_000L
         private const val MAX_DEPLOYING_POLLS = 20
 
         internal fun shouldPollDeployingStacks(stacks: List<DockerStackItem>): Boolean =
             stacks.any { it.statusCode == STACK_STATUS_DEPLOYING }
+
+        internal fun shouldAutoCheckDockerUpdates(
+            lastCheckMs: Long,
+            nowMs: Long,
+            hasCachedResults: Boolean,
+            lastFailedMs: Long = 0L,
+        ): Boolean {
+            if (lastFailedMs > 0L && nowMs >= lastFailedMs && nowMs - lastFailedMs < FAILED_UPDATE_CHECK_COOLDOWN_MS) {
+                return false
+            }
+            return !hasCachedResults ||
+                lastCheckMs <= 0L ||
+                nowMs < lastCheckMs ||
+                nowMs - lastCheckMs >= AUTO_DOCKER_UPDATE_CHECK_INTERVAL_MS
+        }
+
+        internal fun formatUpdateCheckSummary(
+            updates: Map<String, ImageUpdateInfo>,
+            totalContainers: Int,
+        ): String {
+            if (updates.isEmpty()) return ""
+            var avail = 0
+            var errs = 0
+            var unknown = 0
+            for (info in updates.values) {
+                when (info.status) {
+                    ImageUpdateStatus.UPDATE_AVAILABLE -> avail++
+                    ImageUpdateStatus.ERROR -> errs++
+                    ImageUpdateStatus.UNKNOWN -> unknown++
+                    ImageUpdateStatus.UP_TO_DATE -> Unit
+                }
+            }
+            val denominator = if (totalContainers > 0) totalContainers else updates.size
+            return when {
+                avail > 0 && errs > 0 -> "$avail update(s) available, $errs check(s) failed."
+                avail > 0 -> "$avail container(s) have a newer image."
+                errs > 0 && unknown > 0 -> "$errs check(s) failed, $unknown skipped."
+                errs > 0 -> "$errs image check(s) failed. Retry later."
+                unknown == denominator -> "Unable to check digests for these images."
+                else -> "All checked images are up to date."
+            }
+        }
 
         internal fun filterAndPrependSshHistory(
             existing: List<String>,
@@ -1651,7 +1797,12 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                     .filter { it.composeProject.equals(stack.name, ignoreCase = true) }
                     .map { it.id }
                     .toSet()
-                cur.copy(imageUpdates = cur.imageUpdates - stackContainerIds)
+                val nextUpdates = cur.imageUpdates - stackContainerIds
+                store.saveCachedDockerUpdates(epId, nextUpdates)
+                cur.copy(
+                    imageUpdates = nextUpdates,
+                    updateCheckStatus = formatUpdateCheckSummary(nextUpdates, cur.containers.size),
+                )
             },
         ) { onProgress ->
             portainer.updateStackWithPull(
@@ -1670,7 +1821,14 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         runTaskWithProgress(
             title = "Update ${container.name}",
             initialLine = "Preparing safe pull and recreate...",
-            onSuccess = { cur -> cur.copy(imageUpdates = cur.imageUpdates - container.id) },
+            onSuccess = { cur ->
+                val nextUpdates = cur.imageUpdates - container.id
+                store.saveCachedDockerUpdates(epId, nextUpdates)
+                cur.copy(
+                    imageUpdates = nextUpdates,
+                    updateCheckStatus = formatUpdateCheckSummary(nextUpdates, cur.containers.size),
+                )
+            },
         ) { onProgress ->
             portainer.recreateWithPull(
                 baseUrl = state.config.portainerUrl,

@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -39,7 +42,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,11 +97,24 @@ fun DockerTab(
         return
     }
 
-    val filteredContainers = remember(state.containers, state.dockerQuery, state.dockerFilter) {
+    val updateContainerCount = remember(state.containers, state.imageUpdates) {
+        state.containers.count { state.imageUpdates[it.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE }
+    }
+    val updateStackCount = remember(state.stacks, state.containers, state.imageUpdates) {
+        state.stacks.count { stack ->
+            state.containers.any { c ->
+                c.composeProject.equals(stack.name, ignoreCase = true) &&
+                    state.imageUpdates[c.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE
+            }
+        }
+    }
+
+    val filteredContainers = remember(state.containers, state.imageUpdates, state.dockerQuery, state.dockerFilter) {
         val q = state.dockerQuery.trim().lowercase()
         state.containers.filter { c ->
             val matchFilter = when (state.dockerFilter) {
                 DockerFilter.ALL -> true
+                DockerFilter.UPDATES -> state.imageUpdates[c.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE
                 DockerFilter.RUNNING -> c.isRunning
                 DockerFilter.STOPPED -> !c.isRunning
                 DockerFilter.CRITICAL -> c.criticality != CriticalityKind.NONE
@@ -109,11 +127,15 @@ fun DockerTab(
         }
     }
 
-    val filteredStacks = remember(state.stacks, state.dockerQuery, state.dockerFilter) {
+    val filteredStacks = remember(state.stacks, state.containers, state.imageUpdates, state.dockerQuery, state.dockerFilter) {
         val q = state.dockerQuery.trim().lowercase()
         state.stacks.filter { s ->
             val matchFilter = when (state.dockerFilter) {
                 DockerFilter.ALL -> true
+                DockerFilter.UPDATES -> state.containers.any { c ->
+                    c.composeProject.equals(s.name, ignoreCase = true) &&
+                        state.imageUpdates[c.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE
+                }
                 DockerFilter.RUNNING -> s.isActive
                 DockerFilter.STOPPED -> !s.isActive
                 DockerFilter.CRITICAL -> s.criticality != CriticalityKind.NONE
@@ -183,12 +205,18 @@ fun DockerTab(
                             .padding(horizontal = 16.dp),
                     ) {
                         item(key = "stacks-controls") {
-                            DockerControlsHeader(state = state, vm = vm, isStacks = true)
+                            DockerControlsHeader(
+                                state = state,
+                                vm = vm,
+                                isStacks = true,
+                                updateCount = updateStackCount,
+                                totalContainerUpdates = updateContainerCount,
+                            )
                         }
 
                         state.dockerError?.let { err ->
                             item(key = "stacks-docker-error") {
-                                DockerErrorCard(error = err, onRetry = vm::refreshDocker)
+                                DockerErrorCard(error = err, onRetry = { vm.refreshDocker() })
                             }
                         }
 
@@ -215,8 +243,11 @@ fun DockerTab(
                         } else if (!state.dockerLoading && state.dockerError == null && state.stacksError == null && filteredStacks.isEmpty()) {
                             item(key = "stacks-empty") {
                                 EmptyFilterPanel(
-                                    message = if (state.stacks.isEmpty()) "No Compose stacks on this endpoint yet."
-                                    else "No stacks match the current filter.",
+                                    message = when {
+                                        state.stacks.isEmpty() -> "No Compose stacks on this endpoint yet."
+                                        state.dockerFilter == DockerFilter.UPDATES -> "No pending image updates."
+                                        else -> "No stacks match the current filter."
+                                    },
                                     showReset = state.dockerQuery.isNotBlank() || state.dockerFilter != DockerFilter.ALL,
                                     onReset = {
                                         vm.setDockerQuery("")
@@ -263,12 +294,18 @@ fun DockerTab(
                             .padding(horizontal = 16.dp),
                     ) {
                         item(key = "containers-controls") {
-                            DockerControlsHeader(state = state, vm = vm, isStacks = false)
+                            DockerControlsHeader(
+                                state = state,
+                                vm = vm,
+                                isStacks = false,
+                                updateCount = updateContainerCount,
+                                totalContainerUpdates = updateContainerCount,
+                            )
                         }
 
                         state.dockerError?.let { err ->
                             item(key = "containers-docker-error") {
-                                DockerErrorCard(error = err, onRetry = vm::refreshDocker)
+                                DockerErrorCard(error = err, onRetry = { vm.refreshDocker() })
                             }
                         }
 
@@ -284,8 +321,11 @@ fun DockerTab(
                         } else if (!state.dockerLoading && state.dockerError == null && filteredContainers.isEmpty()) {
                             item(key = "containers-empty") {
                                 EmptyFilterPanel(
-                                    message = if (state.containers.isEmpty()) "No containers on this endpoint yet."
-                                    else "No containers match the current filter.",
+                                    message = when {
+                                        state.containers.isEmpty() -> "No containers on this endpoint yet."
+                                        state.dockerFilter == DockerFilter.UPDATES -> "No pending image updates."
+                                        else -> "No containers match the current filter."
+                                    },
                                     showReset = state.dockerQuery.isNotBlank() || state.dockerFilter != DockerFilter.ALL,
                                     onReset = {
                                         vm.setDockerQuery("")
@@ -339,8 +379,11 @@ private fun DockerControlsHeader(
     state: HearthUiState,
     vm: HearthViewModel,
     isStacks: Boolean,
+    updateCount: Int,
+    totalContainerUpdates: Int,
 ) {
     val cs = MaterialTheme.colorScheme
+    val sem = LocalLabSemanticColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -360,7 +403,11 @@ private fun DockerControlsHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             DockerFilter.entries.forEach { f ->
+                if (f == DockerFilter.UPDATES && updateCount == 0 && state.dockerFilter != DockerFilter.UPDATES) {
+                    return@forEach
+                }
                 val label = when {
+                    f == DockerFilter.UPDATES && updateCount > 0 -> "Updates ($updateCount)"
                     isStacks && f == DockerFilter.RUNNING -> "Active"
                     isStacks && f == DockerFilter.STOPPED -> "Inactive"
                     else -> f.label
@@ -383,13 +430,43 @@ private fun DockerControlsHeader(
             val summaryText = state.diskSummary?.let { df ->
                 "${df.totalImages} images · ${df.unusedImages} unused (${HearthFormat.formatBytesCompact(df.reclaimableBytes)})"
             } ?: "${state.containers.size} containers tracked"
-            Text(
-                text = summaryText,
-                style = tabularStyle(MaterialTheme.typography.bodySmall),
-                color = cs.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = summaryText,
+                    style = tabularStyle(MaterialTheme.typography.bodySmall),
+                    color = cs.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                if (totalContainerUpdates > 0) {
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(
+                                role = Role.Button,
+                                onClick = {
+                                    if (isStacks && updateCount == 0) {
+                                        vm.setDockerViewMode(DockerViewMode.CONTAINERS)
+                                    }
+                                    vm.setDockerFilter(DockerFilter.UPDATES)
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        OpsTag(
+                            label = "$totalContainerUpdates ${if (totalContainerUpdates == 1) "update" else "updates"}",
+                            color = sem.warning,
+                            containerColor = sem.warningContainer,
+                        )
+                    }
+                }
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -398,7 +475,7 @@ private fun DockerControlsHeader(
                     text = if (state.checkingUpdates) "Checking..." else "Check updates",
                     icon = Icons.Rounded.Update,
                     enabled = !state.checkingUpdates && state.containers.isNotEmpty(),
-                    onClick = vm::checkImageUpdates,
+                    onClick = { vm.checkImageUpdates(silent = false) },
                 )
                 val df = state.diskSummary
                 if (df != null && df.unusedImages > 0) {
