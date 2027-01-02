@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Lan
@@ -62,6 +63,7 @@ private enum class SettingsSheetKind {
     ALERTS,
     SECURITY,
     BACKUP,
+    CHANGELOG,
     ABOUT,
 }
 
@@ -203,6 +205,13 @@ fun SettingsTab(
         OpsPanel {
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 SettingsNavRow(
+                    icon = Icons.Rounded.History,
+                    title = "Changelog",
+                    subtitle = "Release history · latest v${HearthChangelog.latestVersion}",
+                    onClick = { activeSheet = SettingsSheetKind.CHANGELOG },
+                )
+                SettingsDivider()
+                SettingsNavRow(
                     icon = Icons.Rounded.Info,
                     title = "Hearth",
                     subtitle = "v${BuildConfig.VERSION_NAME} · Keystore vault & notes",
@@ -224,6 +233,7 @@ fun SettingsTab(
         SettingsSheetKind.ALERTS -> AlertsSettingsSheet(state, vm) { activeSheet = null }
         SettingsSheetKind.SECURITY -> SecurityLockSettingsSheet(state, vm) { activeSheet = null }
         SettingsSheetKind.BACKUP -> BackupRestoreSheet(state, vm) { activeSheet = null }
+        SettingsSheetKind.CHANGELOG -> ChangelogSettingsSheet { activeSheet = null }
         SettingsSheetKind.ABOUT -> AboutSettingsSheet { activeSheet = null }
         null -> Unit
     }

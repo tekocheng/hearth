@@ -895,6 +895,80 @@ internal fun BackupRestoreSheet(
 }
 
 @Composable
+internal fun ChangelogSettingsSheet(onDismiss: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    SettingsModalSheet(
+        title = "Changelog",
+        subtitle = "Installed v${BuildConfig.VERSION_NAME}",
+        onDismiss = onDismiss,
+    ) {
+        HearthChangelog.releases.forEach { release ->
+            val isCurrent = HearthChangelog.matchesInstalledVersion(release.version, BuildConfig.VERSION_NAME)
+            OpsPanel {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "v${release.version}",
+                                style = tabularStyle(MaterialTheme.typography.titleMedium),
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isCurrent) {
+                                OpsTag(
+                                    label = "Current",
+                                    color = cs.onPrimaryContainer,
+                                    containerColor = cs.primaryContainer,
+                                )
+                            }
+                        }
+                        Text(
+                            text = release.date,
+                            style = tabularStyle(MaterialTheme.typography.labelSmall),
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        release.changes.forEach { item ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                OpsStatusDot(
+                                    color = if (isCurrent) cs.primary else cs.outline,
+                                    size = 6.dp,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                                Text(
+                                    text = item,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun AboutSettingsSheet(onDismiss: () -> Unit) {
     val notes = listOf(
         "Secrets are encrypted with Android Keystore AES-256-GCM (cloud backups disabled).",

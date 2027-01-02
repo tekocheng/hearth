@@ -1603,6 +1603,16 @@ class HearthCoreTest {
         )
     }
 
+    @Test
+    fun changelogEntriesAndVersionMatchingWork() {
+        assertTrue(com.dev.hearth.ui.HearthChangelog.releases.isNotEmpty())
+        assertTrue(com.dev.hearth.ui.HearthChangelog.releases.all { it.version.isNotBlank() && it.changes.isNotEmpty() })
+        assertTrue(com.dev.hearth.ui.HearthChangelog.matchesInstalledVersion("1.0.1", "1.0.1"))
+        assertTrue(com.dev.hearth.ui.HearthChangelog.matchesInstalledVersion("1.0.1", "1.0.1-ci.6.4475398"))
+        assertTrue(com.dev.hearth.ui.HearthChangelog.matchesInstalledVersion("v1.0.1", "1.0.1-debug"))
+        assertFalse(com.dev.hearth.ui.HearthChangelog.matchesInstalledVersion("1.0.0", "1.0.1-ci.6.4475398"))
+    }
+
     private open class FakeHttpUrlConnection(
         uri: URI,
         private val headersCaptured: MutableMap<String, String>,
