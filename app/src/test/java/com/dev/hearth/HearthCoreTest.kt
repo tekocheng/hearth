@@ -1659,17 +1659,22 @@ class HearthCoreTest {
                         body = """{"token":"anon_tok_123"}""",
                         onConnect = { seenRequests += urlStr to captured["Authorization"] },
                     )
-                    uri.host == "ghcr.io" -> object : FakeHttpUrlConnection(uri, captured, 200, "") {
+                    uri.host == "ghcr.io" -> object : FakeHttpUrlConnection(
+                        uri = uri,
+                        headersCaptured = captured,
+                        code = 200,
+                        body = "",
+                        responseHeaders = mapOf(
+                            "WWW-Authenticate" to listOf(
+                                """Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:linuxserver/plex:pull"""",
+                            ),
+                            "Docker-Content-Digest" to listOf(remoteDigest),
+                        ),
+                    ) {
                         override fun getResponseCode(): Int {
                             val auth = captured["Authorization"]
                             seenRequests += urlStr to auth
                             return if (auth == "Bearer anon_tok_123") 200 else 401
-                        }
-                        override fun getHeaderField(name: String): String? = when {
-                            name.equals("WWW-Authenticate", ignoreCase = true) ->
-                                """Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:linuxserver/plex:pull""""
-                            name.equals("Docker-Content-Digest", ignoreCase = true) -> remoteDigest
-                            else -> null
                         }
                     }
                     else -> throw IOException("Unexpected host: $uri")
