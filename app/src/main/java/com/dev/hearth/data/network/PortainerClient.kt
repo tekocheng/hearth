@@ -42,10 +42,7 @@ enum class ContainerPowerAction(val path: String, val verb: String) {
 }
 
 class PortainerClient(
-    private val connectionFactory: (URI) -> HttpURLConnection = { uri ->
-        (uri.toURL().openConnection() as? HttpURLConnection)
-            ?: throw IOException("Unsupported connection type.")
-    },
+    private val connectionFactory: (URI) -> HttpURLConnection = LabHttp.defaultConnectionFactory,
 ) {
     private fun executePortainer(
         url: String,
@@ -413,7 +410,10 @@ class PortainerClient(
                         method = "DELETE",
                         headers = headers,
                         connectionFactory = connectionFactory,
-                    ).use { it.readBoundedBytes(32 * 1024L, "rollback delete") }
+                    ).use { resp ->
+                        resp.readBoundedBytes(32 * 1024L, "rollback delete")
+                        if (!resp.isSuccessful && resp.code != 404) throw IOException("HTTP ${resp.code}")
+                    }
                 }.onFailure { rollbackNotes += "deleting new container failed (${it.message})" }
             }
             val renamedBack = runCatching {
@@ -610,13 +610,11 @@ class PortainerClient(
             val images = (obj["Images"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
             val totalImages = images.size
             var unusedImages = 0
-            var totalBytes = 0L
             var reclaimableBytes = 0L
             for (img in images) {
                 val size = img["Size"]?.jsonPrimitive?.longOrNull?.coerceAtLeast(0L) ?: 0L
                 val shared = img["SharedSize"]?.jsonPrimitive?.longOrNull?.coerceAtLeast(0L) ?: 0L
                 val containers = img["Containers"]?.jsonPrimitive?.intOrNull ?: 0
-                totalBytes += size
                 if (containers <= 0) {
                     unusedImages += 1
                     reclaimableBytes += (size - shared).coerceAtLeast(0L)
@@ -625,7 +623,6 @@ class PortainerClient(
             return DockerDiskSummary(
                 totalImages = totalImages,
                 unusedImages = unusedImages,
-                totalBytes = totalBytes,
                 reclaimableBytes = reclaimableBytes,
             )
         }
@@ -667,11 +664,16 @@ class PortainerClient(
                 ?: throw IOException("Docker inspect response missing Config object.")
             val hostConfig = inspectObj["HostConfig"]?.jsonObject
             val networkMode = hostConfig?.get("NetworkMode")?.jsonPrimitive?.contentOrNull.orEmpty()
-            val canAttachNetworks = networkMode != "host" && networkMode != "none" && !networkMode.startsWith("container:")
+            val utsMode = hostConfig?.get("UTSMode")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val isContainerNet = networkMode.startsWith("container:")
+            val canAttachNetworks = networkMode != "host" && networkMode != "none" && !isContainerNet
             val networks = inspectObj["NetworkSettings"]?.jsonObject?.get("Networks")?.jsonObject
 
             val payload = buildJsonObject {
                 for (key in CONFIG_KEYS) {
+                    // Docker rejects hostname/domainname/exposed ports on container:<id> or host UTS recreate calls.
+                    if (isContainerNet && (key == "Hostname" || key == "Domainname" || key == "ExposedPorts")) continue
+                    if (utsMode == "host" && (key == "Hostname" || key == "Domainname")) continue
                     val value = config[key]
                     if (value != null && value !is JsonNull) {
                         put(key, value)
@@ -751,11 +753,11 @@ class PortainerClient(
                     ((bytes[offset + 6].toInt() and 0xFF) shl 8) or
                     (bytes[offset + 7].toInt() and 0xFF)
                 offset += 8
-                if (frameLen < 0 || offset + frameLen > bytes.size) {
+                if (frameLen < 0 || frameLen > bytes.size - offset) {
                     return if (out.isEmpty()) {
                         bytes.toString(Charsets.UTF_8)
                     } else {
-                        out.append(bytes, offset, bytes.size - offset).toString()
+                        out.append(String(bytes, offset, bytes.size - offset, Charsets.UTF_8)).toString()
                     }
                 }
                 out.append(String(bytes, offset, frameLen, Charsets.UTF_8))

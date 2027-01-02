@@ -723,15 +723,12 @@ internal fun <T> OpsSegmentedSwitch(
     labelOf: (T) -> String,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    indicatorColor: Color = MaterialTheme.colorScheme.surface,
-    selectedTextColor: Color = MaterialTheme.colorScheme.onSurface,
-    unselectedTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
+    val cs = MaterialTheme.colorScheme
     val selectedIdx = items.indexOf(selectedItem).coerceAtLeast(0)
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = containerColor,
+        color = cs.surfaceContainerHigh,
         modifier = modifier.fillMaxWidth(),
     ) {
         BoxWithConstraints(
@@ -755,14 +752,14 @@ internal fun <T> OpsSegmentedSwitch(
                     .width(slotWidth)
                     .fillMaxHeight(),
                 shape = RoundedCornerShape(11.dp),
-                color = indicatorColor,
+                color = cs.surface,
                 shadowElevation = 1.dp,
             ) {}
             Row(modifier = Modifier.fillMaxSize()) {
                 items.forEach { item ->
                     val selected = item == selectedItem
                     val textColor by animateColorAsState(
-                        targetValue = if (selected) selectedTextColor else unselectedTextColor,
+                        targetValue = if (selected) cs.onSurface else cs.onSurfaceVariant,
                         animationSpec = tween(160, easing = FastOutSlowInEasing),
                         label = "segment_text_color",
                     )
@@ -1000,11 +997,10 @@ internal fun OpsOutlinedButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
-    accentColor: Color? = null,
 ) {
     val cs = MaterialTheme.colorScheme
-    val fg = accentColor ?: cs.onSurface
-    val bg = accentColor?.copy(alpha = 0.13f) ?: cs.surfaceContainerHigh
+    val fg = cs.onSurface
+    val bg = cs.surfaceContainerHigh
     Surface(
         onClick = onClick,
         enabled = enabled,

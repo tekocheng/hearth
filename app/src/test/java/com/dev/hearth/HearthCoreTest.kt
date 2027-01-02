@@ -1613,6 +1613,193 @@ class HearthCoreTest {
         assertFalse(com.dev.hearth.ui.HearthChangelog.matchesInstalledVersion("1.0.0", "1.0.1-ci.6.4475398"))
     }
 
+    @Test
+    fun preReleaseAuditRegressionsStayFixed() {
+        // 1. LabHttp IPv6 / numeric host guard + fragment/query stripping.
+        assertFalse(LabHttp.isPrivateOrLocalHost("2606:4700:4700::1111"))
+        assertFalse(LabHttp.isPrivateOrLocalHost("[2001:4860:4860::8888]"))
+        assertFalse(LabHttp.isPrivateOrLocalHost("fc::1"))
+        assertFalse(LabHttp.isPrivateOrLocalHost("134744072"))
+        assertFalse(LabHttp.isPrivateOrLocalHost("0x08080808"))
+        assertFalse(LabHttp.isPrivateOrLocalHost("::ffff:8.8.8.8"))
+        assertTrue(LabHttp.isPrivateOrLocalHost("fd00::1"))
+        assertTrue(LabHttp.isPrivateOrLocalHost("fe80::1%wlan0"))
+        assertTrue(LabHttp.isPrivateOrLocalHost("febf::42"))
+        assertTrue(LabHttp.isPrivateOrLocalHost("::1"))
+        assertTrue(LabHttp.isPrivateOrLocalHost("::ffff:192.168.1.10"))
+        assertTrue(LabHttp.isPrivateOrLocalHost("openwrt"))
+        assertThrowsIo { LabHttp.parseApiUri("http://[2606:4700:4700::1111]/api") }
+        assertEquals("http://192.168.1.10:9000", LabHttp.normalizeBaseUrl("http://192.168.1.10:9000/#!/home"))
+        assertEquals("https://lab.example.com/portainer", LabHttp.normalizeBaseUrl("https://lab.example.com/portainer/?tab=1#top"))
+
+        // 2. RegistryUpdateChecker cross-origin redirect keeps Authorization on retry against finalUri.
+        val remoteDigest = "sha256:" + "a".repeat(64)
+        val localDigest = "sha256:" + "b".repeat(64)
+        val seenRequests = mutableListOf<Pair<String, String?>>()
+        val regInfo = kotlinx.coroutines.runBlocking {
+            RegistryUpdateChecker.checkImageUpdate(
+                imageName = "lscr.io/linuxserver/plex:latest",
+                localRepoDigests = listOf("lscr.io/linuxserver/plex@$localDigest"),
+            ) { uri ->
+                val captured = mutableMapOf<String, String>()
+                val urlStr = uri.toString()
+                when {
+                    uri.host == "lscr.io" -> FakeHttpUrlConnection(
+                        uri = uri,
+                        headersCaptured = captured,
+                        code = 302,
+                        body = "",
+                        responseHeaders = mapOf("Location" to listOf("https://ghcr.io/v2/linuxserver/plex/manifests/latest")),
+                        onConnect = { seenRequests += urlStr to captured["Authorization"] },
+                    )
+                    uri.host == "ghcr.io" && uri.path == "/token" -> FakeHttpUrlConnection(
+                        uri = uri,
+                        headersCaptured = captured,
+                        code = 200,
+                        body = """{"token":"anon_tok_123"}""",
+                        onConnect = { seenRequests += urlStr to captured["Authorization"] },
+                    )
+                    uri.host == "ghcr.io" -> object : FakeHttpUrlConnection(uri, captured, 200, "") {
+                        override fun getResponseCode(): Int {
+                            val auth = captured["Authorization"]
+                            seenRequests += urlStr to auth
+                            return if (auth == "Bearer anon_tok_123") 200 else 401
+                        }
+                        override fun getHeaderField(name: String): String? = when {
+                            name.equals("WWW-Authenticate", ignoreCase = true) ->
+                                """Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:linuxserver/plex:pull""""
+                            name.equals("Docker-Content-Digest", ignoreCase = true) -> remoteDigest
+                            else -> null
+                        }
+                    }
+                    else -> throw IOException("Unexpected host: $uri")
+                }
+            }
+        }
+        assertEquals(ImageUpdateStatus.UPDATE_AVAILABLE, regInfo.status)
+        assertTrue(seenRequests.any { it.first.startsWith("https://ghcr.io/v2/") && it.second == "Bearer anon_tok_123" })
+
+        // 3. PortainerClient.decodeDockerLogs handles truncated frame & huge frameLen without garbage or crash.
+        val truncated = byteArrayOf(
+            1, 0, 0, 0, 0, 0, 0, 5, 'h'.code.toByte(), 'e'.code.toByte(), 'l'.code.toByte(), 'l'.code.toByte(), 'o'.code.toByte(),
+            1, 0, 0, 0, 0, 0, 0, 9, 'w'.code.toByte(), 'o'.code.toByte(), 'r'.code.toByte(),
+        )
+        val decodedTrunc = PortainerClient.decodeDockerLogs(truncated)
+        assertEquals("hellowor", decodedTrunc)
+        assertFalse(decodedTrunc.contains("[B@"))
+        val overflowFrame = byteArrayOf(
+            1, 0, 0, 0, 0, 0, 0, 2, 'o'.code.toByte(), 'k'.code.toByte(),
+            1, 0, 0, 0, 0x7F, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), '!'.code.toByte(),
+        )
+        assertEquals("ok!", PortainerClient.decodeDockerLogs(overflowFrame))
+
+        // 4. PortainerClient.buildRecreatePayload strips conflicting keys for container:<id> & host UTS modes.
+        val containerNetInspect = LabHttp.json.parseToJsonElement(
+            """{
+                "Config": {"Image":"app:latest","Hostname":"abc","Domainname":"local","ExposedPorts":{"80/tcp":{}}},
+                "HostConfig": {"NetworkMode":"container:gluetun"}
+            }""",
+        ).jsonObject
+        val containerNetPayload = LabHttp.json.parseToJsonElement(
+            PortainerClient.buildRecreatePayload(containerNetInspect),
+        ).jsonObject
+        assertFalse("Hostname" in containerNetPayload)
+        assertFalse("Domainname" in containerNetPayload)
+        assertFalse("ExposedPorts" in containerNetPayload)
+
+        val hostUtsInspect = LabHttp.json.parseToJsonElement(
+            """{
+                "Config": {"Image":"app:latest","Hostname":"abc","Domainname":"local","ExposedPorts":{"80/tcp":{}}},
+                "HostConfig": {"NetworkMode":"bridge","UTSMode":"host"}
+            }""",
+        ).jsonObject
+        val hostUtsPayload = LabHttp.json.parseToJsonElement(
+            PortainerClient.buildRecreatePayload(hostUtsInspect),
+        ).jsonObject
+        assertFalse("Hostname" in hostUtsPayload)
+        assertFalse("Domainname" in hostUtsPayload)
+        assertTrue("ExposedPorts" in hostUtsPayload)
+
+        // 5. OpenWrt DNS validation rejects non-IPv4 hex words and IPv6 in DHCPv4 option 6.
+        assertThrowsIo { OpenWrtUbusClient.buildUpdatedDhcpOptions(emptyList(), "bad") }
+        assertThrowsIo { OpenWrtUbusClient.buildUpdatedDhcpOptions(emptyList(), "19216811") }
+        assertThrowsIo { OpenWrtUbusClient.buildUpdatedDhcpOptions(emptyList(), ":::") }
+        assertThrowsIo { OpenWrtUbusClient.buildUpdatedDhcpOptions(emptyList(), "2001:4860:4860::8888") }
+
+        // 6. OpenWrt refuses down/up fallback on lan when atomic restart is unavailable.
+        val lanCalls = mutableListOf<String>()
+        val lanClient = OpenWrtUbusClient(uciSettleDelayMs = 0L) { uri ->
+            val buf = java.io.ByteArrayOutputStream()
+            object : FakeHttpUrlConnection(uri, mutableMapOf(), 200, "{}") {
+                override fun getOutputStream(): java.io.OutputStream = buf
+                override fun getInputStream(): java.io.InputStream {
+                    val sent = buf.toString(Charsets.UTF_8.name())
+                    lanCalls += sent
+                    val reply = when {
+                        sent.contains(""""session","login"""") ->
+                            """{"jsonrpc":"2.0","id":1,"result":[0,{"ubus_rpc_session":"tok"}]}"""
+                        sent.contains(""""network.interface.lan","restart"""") ->
+                            """{"jsonrpc":"2.0","id":1,"result":[2]}"""
+                        else -> """{"jsonrpc":"2.0","id":1,"result":[0,{}]}"""
+                    }
+                    return reply.toByteArray(Charsets.UTF_8).inputStream()
+                }
+            }
+        }
+        assertThrowsIo {
+            kotlinx.coroutines.runBlocking {
+                lanClient.restartInterface("http://192.168.1.1/ubus", "root", "pw", "lan")
+            }
+        }
+        assertFalse(lanCalls.any { it.contains(""""network.interface.lan","down"""") })
+
+        // 7. OpenWrt reverts staged UCI edits if uci.apply throws (e.g. HTTP 500).
+        val exRevertCalls = mutableListOf<String>()
+        val exRevertClient = OpenWrtUbusClient(uciSettleDelayMs = 0L) { uri ->
+            val buf = java.io.ByteArrayOutputStream()
+            object : FakeHttpUrlConnection(uri, mutableMapOf(), 200, "{}") {
+                private var lastSent = ""
+                override fun getOutputStream(): java.io.OutputStream = buf
+                override fun getResponseCode(): Int {
+                    lastSent = buf.toString(Charsets.UTF_8.name())
+                    exRevertCalls += lastSent
+                    return if (lastSent.contains(""""uci","apply"""")) 500 else 200
+                }
+                override fun getInputStream(): java.io.InputStream {
+                    val reply = if (lastSent.contains(""""session","login"""")) {
+                        """{"jsonrpc":"2.0","id":1,"result":[0,{"ubus_rpc_session":"tok"}]}"""
+                    } else {
+                        """{"jsonrpc":"2.0","id":1,"result":[0,{}]}"""
+                    }
+                    return reply.toByteArray(Charsets.UTF_8).inputStream()
+                }
+            }
+        }
+        assertThrowsIo {
+            kotlinx.coroutines.runBlocking {
+                exRevertClient.setFirewallEnabled("http://192.168.1.1/ubus", "root", "pw", "cfg03off", "Block-Guest", false)
+            }
+        }
+        assertTrue(exRevertCalls.any { it.contains(""""uci","revert"""") && it.contains(""""config":"firewall"""") })
+
+        // 8. Terminal password prompt detection, secret toString redaction, backward clock, UNKNOWN summary.
+        assertTrue(com.dev.hearth.ui.isPasswordPromptActive("[sudo] password for rezky: "))
+        assertTrue(com.dev.hearth.ui.isPasswordPromptActive("Enter passphrase for key '/root/.ssh/id_ed25519':"))
+        assertFalse(com.dev.hearth.ui.isPasswordPromptActive("root@armbian:~# ls -la"))
+        val secretStr = com.dev.hearth.data.model.HearthSecrets(portainerApiKey = "ptr_top_secret").toString()
+        assertFalse(secretStr.contains("ptr_top_secret"))
+        val backupSecretStr = com.dev.hearth.data.model.BackupSecretsDto(openWrtPassword = "ow_secret").toString()
+        assertFalse(backupSecretStr.contains("ow_secret"))
+        assertTrue(com.dev.hearth.data.network.HearthMonitorWorker.shouldRunDockerCheck(20_000L, 10_000L))
+        assertEquals(
+            "Unable to check digests for these images.",
+            HearthViewModel.formatUpdateCheckSummary(
+                mapOf("c1" to com.dev.hearth.data.model.ImageUpdateInfo(ImageUpdateStatus.UNKNOWN)),
+                totalContainers = 2,
+            ),
+        )
+    }
+
     private open class FakeHttpUrlConnection(
         uri: URI,
         private val headersCaptured: MutableMap<String, String>,

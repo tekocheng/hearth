@@ -39,6 +39,19 @@ object AppLockHelper {
     var isAuthInFlight: Boolean = false
         private set
 
+    // One-shot guard so opening Android's SAF file picker under "Now" auto-lock does not unmount the sheet and lose picked URIs.
+    @Volatile
+    var isExternalPickerInFlight: Boolean = false
+        private set
+
+    fun beginExternalPicker() {
+        isExternalPickerInFlight = true
+    }
+
+    fun endExternalPicker() {
+        isExternalPickerInFlight = false
+    }
+
     fun canAuthenticate(context: Context): Boolean {
         val manager = BiometricManager.from(context)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

@@ -13,6 +13,7 @@ import com.dev.hearth.data.model.OpenWrtInterfaceInfo
 import com.dev.hearth.data.model.OpenWrtSqmQueue
 import com.dev.hearth.data.model.OpenWrtStaticLease
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
@@ -34,10 +35,8 @@ import java.net.URI
 import java.util.Locale
 
 class OpenWrtUbusClient(
-    private val connectionFactory: (URI) -> HttpURLConnection = { uri ->
-        (uri.toURL().openConnection() as? HttpURLConnection)
-            ?: throw IOException("Unsupported connection type.")
-    },
+    private val uciSettleDelayMs: Long = UCI_SETTLE_DELAY_MS,
+    private val connectionFactory: (URI) -> HttpURLConnection = LabHttp.defaultConnectionFactory,
 ) {
     private data class CachedSession(
         val url: String,
@@ -135,16 +134,40 @@ class OpenWrtUbusClient(
                 throw IOException("Failed to restart interface $clean (code ${restartAttempt.statusCode}).")
             }
         }
+        // Refuse client-orchestrated down/up on lan or the active ubus host interface so router access is never dropped permanently.
+        val ubusHost = runCatching { URI(LabHttp.normalizeUbusUrl(rawUrl)).host?.removeSurrounding("[", "]") }.getOrNull()
+        val ownsManagementHost = clean.equals("lan", ignoreCase = true) ||
+            (!ubusHost.isNullOrBlank() && interfaceOwnsAddress(rawUrl, username, password, clean, ubusHost))
+        if (ownsManagementHost) {
+            throw IOException(
+                "Router does not support atomic restart on $clean; refusing down/up fallback to avoid losing access. Reboot or run 'ifup $clean' via SSH.",
+            )
+        }
         val downRes = authedCall(rawUrl, username, password, obj, "down", buildJsonObject {})
         if (downRes.statusCode != 0) {
             throw IOException("Failed to stop interface $clean before restart (code ${downRes.statusCode}).")
         }
-        kotlinx.coroutines.delay(400L)
+        delay(400L)
         val upRes = authedCall(rawUrl, username, password, obj, "up", buildJsonObject {})
         if (upRes.statusCode != 0) {
             throw IOException("Stopped $clean, but failed to start it again (code ${upRes.statusCode}).")
         }
         "Interface $clean restarted."
+    }
+
+    private fun interfaceOwnsAddress(
+        rawUrl: String,
+        username: String,
+        password: String,
+        interfaceName: String,
+        targetHost: String,
+    ): Boolean {
+        val statusRes = runCatching {
+            authedCall(rawUrl, username, password, "network.interface.$interfaceName", "status", buildJsonObject {})
+        }.getOrNull()?.takeIf { it.statusCode == 0 }?.payload ?: return false
+        val addrs = (parseAddrArray(statusRes["ipv4-address"]) + parseAddrArray(statusRes["ipv6-address"]))
+            .map { it.substringBefore('/').lowercase(Locale.ROOT) }
+        return targetHost.lowercase(Locale.ROOT) in addrs
     }
 
     suspend fun rebootSystem(
@@ -209,50 +232,49 @@ class OpenWrtUbusClient(
             if (cleanName.isNotEmpty()) put("name", cleanName)
             if (cleanLease.isNotEmpty()) put("leasetime", cleanLease)
         }
-        if (sectionName.isNullOrBlank()) {
-            val addRes = authedCall(
-                rawUrl,
-                username,
-                password,
-                "uci",
-                "add",
-                buildJsonObject {
-                    put("config", "dhcp")
-                    put("type", "host")
-                    put("values", values)
-                },
-            )
-            if (addRes.statusCode != 0) {
-                throw IOException("Failed uci.add dhcp host (code ${addRes.statusCode}).")
-            }
-        } else {
-            val setRes = authedCall(
-                rawUrl,
-                username,
-                password,
-                "uci",
-                "set",
-                buildJsonObject {
-                    put("config", "dhcp")
-                    put("section", sectionName)
-                    put("values", values)
-                },
-            )
-            if (setRes.statusCode != 0) {
-                throw IOException("Failed uci.set dhcp.$sectionName (code ${setRes.statusCode}).")
-            }
-            if (cleanName.isEmpty()) deleteDhcpOption(rawUrl, username, password, sectionName, "name")
-            if (cleanLease.isEmpty()) deleteDhcpOption(rawUrl, username, password, sectionName, "leasetime")
-        }
         val label = cleanName.ifBlank { cleanIp }
-        applyUciWithRollback(
+        withPinnedUciTransaction(
             rawUrl = rawUrl,
             username = username,
             password = password,
             config = "dhcp",
             unchangedMessage = "No static lease changes to apply.",
             appliedMessage = "Static lease $label ($cleanIp) applied & confirmed.",
-        )
+        ) { url, token ->
+            if (sectionName.isNullOrBlank()) {
+                val addRes = callWithToken(
+                    url,
+                    token,
+                    "uci",
+                    "add",
+                    buildJsonObject {
+                        put("config", "dhcp")
+                        put("type", "host")
+                        put("values", values)
+                    },
+                )
+                if (addRes.statusCode != 0) {
+                    throw IOException("Failed uci.add dhcp host (code ${addRes.statusCode}).")
+                }
+            } else {
+                val setRes = callWithToken(
+                    url,
+                    token,
+                    "uci",
+                    "set",
+                    buildJsonObject {
+                        put("config", "dhcp")
+                        put("section", sectionName)
+                        put("values", values)
+                    },
+                )
+                if (setRes.statusCode != 0) {
+                    throw IOException("Failed uci.set dhcp.$sectionName (code ${setRes.statusCode}).")
+                }
+                if (cleanName.isEmpty()) deleteDhcpOption(url, token, sectionName, "name")
+                if (cleanLease.isEmpty()) deleteDhcpOption(url, token, sectionName, "leasetime")
+            }
+        }
     }
 
     suspend fun deleteStaticLease(
@@ -262,42 +284,40 @@ class OpenWrtUbusClient(
         lease: OpenWrtStaticLease,
     ): String = withContext(Dispatchers.IO) {
         if (lease.sectionName.isBlank()) throw IOException("Static lease section name is empty.")
-        val delRes = authedCall(
-            rawUrl,
-            username,
-            password,
-            "uci",
-            "delete",
-            buildJsonObject {
-                put("config", "dhcp")
-                put("section", lease.sectionName)
-            },
-        )
-        if (delRes.statusCode != 0) {
-            throw IOException("Failed uci.delete dhcp.${lease.sectionName} (code ${delRes.statusCode}).")
-        }
         val label = lease.name.ifBlank { lease.ip.ifBlank { lease.mac } }
-        applyUciWithRollback(
+        withPinnedUciTransaction(
             rawUrl = rawUrl,
             username = username,
             password = password,
             config = "dhcp",
             unchangedMessage = "No static lease changes to apply.",
             appliedMessage = "Static lease $label removed & confirmed.",
-        )
+        ) { url, token ->
+            val delRes = callWithToken(
+                url,
+                token,
+                "uci",
+                "delete",
+                buildJsonObject {
+                    put("config", "dhcp")
+                    put("section", lease.sectionName)
+                },
+            )
+            if (delRes.statusCode != 0) {
+                throw IOException("Failed uci.delete dhcp.${lease.sectionName} (code ${delRes.statusCode}).")
+            }
+        }
     }
 
     private fun deleteDhcpOption(
-        rawUrl: String,
-        username: String,
-        password: String,
+        url: String,
+        token: String,
         sectionName: String,
         option: String,
     ) {
-        val delRes = authedCall(
-            rawUrl,
-            username,
-            password,
+        val delRes = callWithToken(
+            url,
+            token,
             "uci",
             "delete",
             buildJsonObject {
@@ -307,10 +327,7 @@ class OpenWrtUbusClient(
             },
         )
         if (delRes.statusCode != 0 && delRes.statusCode != UBUS_NOT_FOUND && delRes.statusCode != UBUS_NO_DATA) {
-            LabHttp.runSuspendCatching {
-                authedCall(rawUrl, username, password, "uci", "revert", buildJsonObject { put("config", "dhcp") })
-            }
-            throw IOException("Failed uci.delete dhcp.$sectionName.$option (code ${delRes.statusCode}); staged changes reverted.")
+            throw IOException("Failed uci.delete dhcp.$sectionName.$option (code ${delRes.statusCode}).")
         }
     }
 
@@ -342,33 +359,33 @@ class OpenWrtUbusClient(
                 put("dhcp_option", buildJsonArray { nextOptions.forEach(::add) })
             }
         }
-        val setRes = authedCall(
-            rawUrl,
-            username,
-            password,
-            "uci",
-            "set",
-            buildJsonObject {
-                put("config", "dhcp")
-                put("section", pool.sectionName)
-                put("values", setValues)
-            },
-        )
-        if (setRes.statusCode != 0) {
-            throw IOException("Failed uci.set dhcp.${pool.sectionName} (code ${setRes.statusCode}).")
-        }
-        if (nextOptions.isEmpty() && pool.rawDhcpOptions.any { it.startsWith("6,") }) {
-            deleteDhcpOption(rawUrl, username, password, pool.sectionName, "dhcp_option")
-        }
         val targetLabel = pool.interfaceName.ifBlank { pool.sectionName }
-        applyUciWithRollback(
+        withPinnedUciTransaction(
             rawUrl = rawUrl,
             username = username,
             password = password,
             config = "dhcp",
             unchangedMessage = "No DHCP changes to apply.",
             appliedMessage = "DHCP $targetLabel applied & confirmed (start $start, limit $limit, lease $cleanLease).",
-        )
+        ) { url, token ->
+            val setRes = callWithToken(
+                url,
+                token,
+                "uci",
+                "set",
+                buildJsonObject {
+                    put("config", "dhcp")
+                    put("section", pool.sectionName)
+                    put("values", setValues)
+                },
+            )
+            if (setRes.statusCode != 0) {
+                throw IOException("Failed uci.set dhcp.${pool.sectionName} (code ${setRes.statusCode}).")
+            }
+            if (nextOptions.isEmpty() && pool.rawDhcpOptions.any { it.startsWith("6,") }) {
+                deleteDhcpOption(url, token, pool.sectionName, "dhcp_option")
+            }
+        }
     }
 
     suspend fun fetchSqmQueues(
@@ -412,18 +429,19 @@ class OpenWrtUbusClient(
                 },
             )
         }
-        val setRes = authedCall(rawUrl, username, password, "uci", "set", setArgs)
-        if (setRes.statusCode != 0) {
-            throw IOException("Failed uci.set sqm.$sectionName (code ${setRes.statusCode}).")
-        }
-        applyUciWithRollback(
+        withPinnedUciTransaction(
             rawUrl = rawUrl,
             username = username,
             password = password,
             config = "sqm",
             unchangedMessage = "No SQM changes to apply.",
             appliedMessage = "SQM $sectionName applied & confirmed ($downloadKbps/$uploadKbps kbit/s).",
-        )
+        ) { url, token ->
+            val setRes = callWithToken(url, token, "uci", "set", setArgs)
+            if (setRes.statusCode != 0) {
+                throw IOException("Failed uci.set sqm.$sectionName (code ${setRes.statusCode}).")
+            }
+        }
     }
 
     suspend fun fetchFirewall(
@@ -453,25 +471,61 @@ class OpenWrtUbusClient(
             put("section", sectionName)
             put("values", buildJsonObject { put("enabled", if (enabled) "1" else "0") })
         }
-        val setRes = authedCall(rawUrl, username, password, "uci", "set", setArgs)
-        if (setRes.statusCode != 0) {
-            throw IOException("Failed uci.set firewall.$sectionName (code ${setRes.statusCode}).")
-        }
         val word = if (enabled) "enabled" else "disabled"
-        applyUciWithRollback(
+        withPinnedUciTransaction(
             rawUrl = rawUrl,
             username = username,
             password = password,
             config = "firewall",
             unchangedMessage = "No firewall changes to apply.",
             appliedMessage = "Firewall $label $word & confirmed.",
-        )
+        ) { url, token ->
+            val setRes = callWithToken(url, token, "uci", "set", setArgs)
+            if (setRes.statusCode != 0) {
+                throw IOException("Failed uci.set firewall.$sectionName (code ${setRes.statusCode}).")
+            }
+        }
     }
 
-    private fun applyUciWithRollback(
+    // Pin one rpcd session across stage -> apply -> confirm because OpenWrt scopes staged UCI files and rollback timers per SID.
+    private suspend fun withPinnedUciTransaction(
         rawUrl: String,
         username: String,
         password: String,
+        config: String,
+        unchangedMessage: String,
+        appliedMessage: String,
+        stage: (url: String, token: String) -> Unit,
+    ): String {
+        val url = LabHttp.normalizeUbusUrl(rawUrl)
+        val user = username.trim().ifEmpty { "root" }
+        var token = getOrLoginToken(url, user, password)
+        try {
+            stage(url, token)
+        } catch (_: UbusAccessDeniedException) {
+            token = getOrLoginToken(url, user, password, rejectedToken = token)
+            try {
+                stage(url, token)
+            } catch (err: Throwable) {
+                revertBestEffort(url, token, config)
+                throw err
+            }
+        } catch (err: Throwable) {
+            revertBestEffort(url, token, config)
+            throw err
+        }
+        return applyUciWithRollback(
+            url = url,
+            token = token,
+            config = config,
+            unchangedMessage = unchangedMessage,
+            appliedMessage = appliedMessage,
+        )
+    }
+
+    private suspend fun applyUciWithRollback(
+        url: String,
+        token: String,
         config: String,
         unchangedMessage: String,
         appliedMessage: String,
@@ -480,27 +534,45 @@ class OpenWrtUbusClient(
             put("rollback", true)
             put("timeout", SQM_ROLLBACK_SECONDS)
         }
-        val applyRes = authedCall(rawUrl, username, password, "uci", "apply", applyArgs)
+        val applyRes = try {
+            callWithToken(url, token, "uci", "apply", applyArgs)
+        } catch (err: Throwable) {
+            revertBestEffort(url, token, config)
+            throw err
+        }
         if (applyRes.statusCode == UBUS_NO_DATA) {
             return unchangedMessage
         }
         if (applyRes.statusCode != 0) {
-            // Clear staged UCI edits so a failed apply cannot leak into the next unrelated edit.
-            LabHttp.runSuspendCatching {
-                authedCall(rawUrl, username, password, "uci", "revert", buildJsonObject { put("config", config) })
-            }
+            revertBestEffort(url, token, config)
             throw IOException("Failed uci.apply (code ${applyRes.statusCode}); staged $config changes reverted.")
         }
-        val probe = authedCall(rawUrl, username, password, "system", "board", buildJsonObject {})
+        // Give rpcd's async reload_config time to apply firewall/dnsmasq rules before probing reachability.
+        if (uciSettleDelayMs > 0L) delay(uciSettleDelayMs)
+        val probe = callWithToken(url, token, "system", "board", buildJsonObject {})
         if (probe.statusCode != 0) {
             throw IOException("Router did not respond after apply; automatic rollback runs in ${SQM_ROLLBACK_SECONDS}s.")
         }
-        val confirmRes = authedCall(rawUrl, username, password, "uci", "confirm", buildJsonObject {})
+        val confirmRes = callWithToken(url, token, "uci", "confirm", buildJsonObject {})
         if (confirmRes.statusCode != 0) {
             throw IOException("Failed uci.confirm (code ${confirmRes.statusCode}); changes will roll back automatically.")
         }
         return appliedMessage
     }
+
+    private fun revertBestEffort(url: String, token: String, config: String) {
+        runCatching {
+            callWithToken(url, token, "uci", "revert", buildJsonObject { put("config", config) })
+        }
+    }
+
+    private fun callWithToken(
+        url: String,
+        token: String,
+        obj: String,
+        method: String,
+        args: JsonObject,
+    ): UbusCallResult = parseUbusCallResult(callUbus(url, token, obj, method, args), "$obj.$method")
 
     private fun getOrLoginToken(
         url: String,
@@ -625,11 +697,11 @@ class OpenWrtUbusClient(
         private const val UBUS_NO_DATA = 5
         private const val UBUS_NOT_FOUND = 4
         private const val SQM_ROLLBACK_SECONDS = 30
+        private const val UCI_SETTLE_DELAY_MS = 1_500L
         private const val MAX_BYTES = 1024L * 1024L
         private const val EPOCH_THRESHOLD = 1_000_000_000L
         private val IFACE_NAME_REGEX = Regex("""^[a-zA-Z0-9_.-]{1,32}$""")
         private val LEASE_TIME_REGEX = Regex("""^(infinite|[1-9][0-9]*[smhd])$""")
-        private val DNS_IP_REGEX = Regex("""^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9a-fA-F:]+)$""")
         private val MAC_REGEX = Regex("""^([0-9A-F]{2}:){5}[0-9A-F]{2}$""")
         private val HOST_NAME_REGEX = Regex("""^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$""")
 
@@ -714,8 +786,8 @@ class OpenWrtUbusClient(
                 .filter { it.isNotEmpty() }
             if (dnsEntries.isEmpty()) return preserved
             for (ip in dnsEntries) {
-                if (!DNS_IP_REGEX.matches(ip) || ('.' in ip && ip.split('.').any { (it.toIntOrNull() ?: 999) !in 0..255 })) {
-                    throw IOException("Invalid DNS IP address: $ip")
+                if (!isValidIpv4(ip)) {
+                    throw IOException("Invalid IPv4 DNS address: $ip")
                 }
             }
             return preserved + "6,${dnsEntries.distinct().joinToString(",")}"
@@ -804,7 +876,6 @@ class OpenWrtUbusClient(
                     downloadKbps = obj["download"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
                     uploadKbps = obj["upload"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
                     qdisc = obj["qdisc"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    script = obj["script"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 )
             }.sortedWith(compareBy({ if (it.interfaceName.contains("wan")) 0 else 1 }, { it.interfaceName }))
         }
@@ -830,22 +901,22 @@ class OpenWrtUbusClient(
                         name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { section },
                         // OpenWrt treats an omitted "enabled" option on firewall rules as enabled.
                         enabled = obj["enabled"]?.jsonPrimitive?.contentOrNull != "0",
-                        src = jsonStringOrList(obj, "src"),
-                        dest = jsonStringOrList(obj, "dest"),
-                        proto = jsonStringOrList(obj, "proto"),
-                        destPort = jsonStringOrList(obj, "dest_port"),
+                        src = jsonStringList(obj, "src").joinToString("/"),
+                        dest = jsonStringList(obj, "dest").joinToString("/"),
+                        proto = jsonStringList(obj, "proto").joinToString("/"),
+                        destPort = jsonStringList(obj, "dest_port").joinToString("/"),
                         target = obj["target"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "ACCEPT" },
                     )
                     "redirect" -> redirects += OpenWrtFirewallRedirect(
                         sectionName = section,
                         name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { section },
                         enabled = obj["enabled"]?.jsonPrimitive?.contentOrNull != "0",
-                        src = jsonStringOrList(obj, "src"),
-                        srcDport = jsonStringOrList(obj, "src_dport"),
-                        dest = jsonStringOrList(obj, "dest"),
+                        src = jsonStringList(obj, "src").joinToString("/"),
+                        srcDport = jsonStringList(obj, "src_dport").joinToString("/"),
+                        dest = jsonStringList(obj, "dest").joinToString("/"),
                         destIp = obj["dest_ip"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        destPort = jsonStringOrList(obj, "dest_port"),
-                        proto = jsonStringOrList(obj, "proto"),
+                        destPort = jsonStringList(obj, "dest_port").joinToString("/"),
+                        proto = jsonStringList(obj, "proto").joinToString("/"),
                     )
                 }
             }
@@ -854,11 +925,6 @@ class OpenWrtUbusClient(
                 rules = rules,
                 redirects = redirects,
             )
-        }
-
-        private fun jsonStringOrList(obj: JsonObject, key: String): String = when (val elem = obj[key]) {
-            is JsonArray -> elem.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf { s -> s.isNotBlank() } }.joinToString("/")
-            else -> elem?.jsonPrimitive?.contentOrNull.orEmpty()
         }
 
         fun parseUbusCallResult(rawJson: String, context: String = ""): UbusCallResult {

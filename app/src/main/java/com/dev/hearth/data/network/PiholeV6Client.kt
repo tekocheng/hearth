@@ -19,10 +19,7 @@ import java.net.URI
 import kotlin.math.roundToLong
 
 class PiholeV6Client(
-    private val connectionFactory: (URI) -> HttpURLConnection = { uri ->
-        (uri.toURL().openConnection() as? HttpURLConnection)
-            ?: throw IOException("Unsupported connection type.")
-    },
+    private val connectionFactory: (URI) -> HttpURLConnection = LabHttp.defaultConnectionFactory,
 ) {
     private data class CachedSession(
         val baseUrl: String,
@@ -161,10 +158,17 @@ class PiholeV6Client(
                 sessionGeneration
             }
             val fresh = authenticate(base, password)
-            synchronized(sessionLock) {
+            val kept = synchronized(sessionLock) {
                 if (sessionGeneration == genAtStart) {
                     cachedSession = fresh
+                    true
+                } else {
+                    false
                 }
+            }
+            if (!kept) {
+                if (fresh.sid.isNotEmpty()) deleteSession(base, fresh)
+                throw IOException("Pi-hole settings changed during login.")
             }
             return fresh
         }

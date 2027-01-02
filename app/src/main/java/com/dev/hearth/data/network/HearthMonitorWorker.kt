@@ -292,7 +292,7 @@ class HearthMonitorWorker(
                 ) == PackageManager.PERMISSION_GRANTED
 
         internal fun shouldRunDockerCheck(lastCheckMs: Long, nowMs: Long): Boolean =
-            lastCheckMs <= 0L || nowMs - lastCheckMs >= DOCKER_CHECK_INTERVAL_MS
+            lastCheckMs <= 0L || nowMs < lastCheckMs || nowMs - lastCheckMs >= DOCKER_CHECK_INTERVAL_MS
 
         internal fun diffNewDhcpDevices(
             leases: List<DhcpLeaseItem>,

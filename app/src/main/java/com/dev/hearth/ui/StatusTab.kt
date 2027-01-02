@@ -25,17 +25,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.OpenInBrowser
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,10 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dev.hearth.data.model.DeviceKind
 import com.dev.hearth.data.model.DeviceReachability
 import com.dev.hearth.data.model.ImageUpdateStatus
@@ -57,7 +51,7 @@ import com.dev.hearth.data.model.SshProfile
 import com.dev.hearth.data.network.ArmbianSshClient
 import com.dev.hearth.ui.theme.LocalLabSemanticColors
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StatusTab(
     state: HearthUiState,
@@ -437,18 +431,22 @@ fun StatusTab(
             SectionLabel("Active services")
             OpsPanel {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    val dockerRunning = state.containers.count { it.isRunning }
-                    val dockerUpdateCount = if (state.containers.isNotEmpty()) {
-                        state.containers.count { state.imageUpdates[it.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE }
-                    } else {
-                        state.imageUpdates.values.count { it.status == ImageUpdateStatus.UPDATE_AVAILABLE }
+                    val dockerRunning = remember(state.containers) {
+                        state.containers.count { it.isRunning }
+                    }
+                    val dockerUpdateCount = remember(state.containers, state.imageUpdates) {
+                        if (state.containers.isNotEmpty()) {
+                            state.containers.count { state.imageUpdates[it.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE }
+                        } else {
+                            state.imageUpdates.values.count { it.status == ImageUpdateStatus.UPDATE_AVAILABLE }
+                        }
                     }
                     val dockerState = when {
                         state.config.portainerUrl.isBlank() || state.secrets.portainerApiKey.isBlank() ->
-                            Triple(cs.onSurfaceVariant, "Not configured", false)
-                        state.dockerError != null -> Triple(cs.error, state.dockerError, true)
-                        state.dockerLoading -> Triple(sem.warning, "Loading...", false)
-                        else -> Triple(sem.ok, "$dockerRunning/${state.containers.size} containers running · ${state.stacks.size} stacks", false)
+                            cs.onSurfaceVariant to "Not configured"
+                        state.dockerError != null -> cs.error to state.dockerError
+                        state.dockerLoading -> sem.warning to "Loading..."
+                        else -> sem.ok to "$dockerRunning/${state.containers.size} containers running · ${state.stacks.size} stacks"
                     }
                     ServiceLinkRow(
                         title = "Docker (Portainer)",
@@ -462,36 +460,42 @@ fun StatusTab(
                     )
 
                     val piholeState = when {
-                        state.config.piholeUrl.isBlank() -> Triple(cs.onSurfaceVariant, "Not configured", false)
-                        state.piholeError != null -> Triple(cs.error, state.piholeError, true)
-                        state.piholeLoading -> Triple(sem.warning, "Loading...", false)
+                        state.config.piholeUrl.isBlank() -> cs.onSurfaceVariant to "Not configured"
+                        state.piholeError != null -> cs.error to state.piholeError
+                        state.piholeLoading -> sem.warning to "Loading..."
                         state.pihole != null -> {
                             val p = state.pihole
                             val c = if (p.blockingEnabled) sem.ok else sem.warning
                             val st = if (p.blockingEnabled) "Active" else "Paused"
-                            Triple(c, "$st · ${HearthFormat.formatCount(p.totalQueries)} queries · ${HearthFormat.formatPercent(p.percentBlocked)}", false)
+                            c to "$st · ${HearthFormat.formatCount(p.totalQueries)} queries · ${HearthFormat.formatPercent(p.percentBlocked)}"
                         }
-                        else -> Triple(cs.onSurfaceVariant, "Waiting...", false)
+                        else -> cs.onSurfaceVariant to "Waiting..."
                     }
-                    ServiceLinkRow("Pi-hole v6 (Personal)", piholeState.second, piholeState.first) { vm.selectTab(2) }
+                    ServiceLinkRow("Pi-hole v6 (Personal)", piholeState.second, piholeState.first) {
+                        vm.setNetworkViewMode(NetworkViewMode.DNS_DHCP)
+                        vm.selectTab(2)
+                    }
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         color = cs.outlineVariant.copy(alpha = 0.45f),
                     )
 
                     val adGuardState = when {
-                        state.config.adGuardUrl.isBlank() -> Triple(cs.onSurfaceVariant, "Not configured", false)
-                        state.adGuardError != null -> Triple(cs.error, state.adGuardError, true)
-                        state.adGuardLoading -> Triple(sem.warning, "Loading...", false)
+                        state.config.adGuardUrl.isBlank() -> cs.onSurfaceVariant to "Not configured"
+                        state.adGuardError != null -> cs.error to state.adGuardError
+                        state.adGuardLoading -> sem.warning to "Loading..."
                         state.adGuard != null -> {
                             val a = state.adGuard
                             val c = if (a.protectionEnabled) sem.ok else sem.warning
                             val st = if (a.protectionEnabled) "Active" else "Paused"
-                            Triple(c, "$st · ${HearthFormat.formatCount(a.totalQueries)} queries · ${HearthFormat.formatPercent(a.percentBlocked)}", false)
+                            c to "$st · ${HearthFormat.formatCount(a.totalQueries)} queries · ${HearthFormat.formatPercent(a.percentBlocked)}"
                         }
-                        else -> Triple(cs.onSurfaceVariant, "Waiting...", false)
+                        else -> cs.onSurfaceVariant to "Waiting..."
                     }
-                    ServiceLinkRow("AdGuard Home (Family)", adGuardState.second, adGuardState.first) { vm.selectTab(2) }
+                    ServiceLinkRow("AdGuard Home (Family)", adGuardState.second, adGuardState.first) {
+                        vm.setNetworkViewMode(NetworkViewMode.DNS_DHCP)
+                        vm.selectTab(2)
+                    }
                 }
             }
 
@@ -522,139 +526,38 @@ fun StatusTab(
                 state.secrets.armbianSshPrivateKey,
             )
         }
-        ModalBottomSheet(
-            onDismissRequest = { activeCmdProfile = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = cs.surfaceContainerLow,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 18.dp, end = 18.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "${profile.label} SSH commands",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(
-                        text = if (hasSshCreds) {
-                            "Runs in the built-in SSH terminal (${authMode.label})."
-                        } else {
-                            "Add credentials in Settings > OpenWrt & SSH, or use an external SSH app."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-                OpsPanel(modifier = Modifier.weight(1f, fill = false)) {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        commands.forEachIndexed { idx, item ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        activeCmdProfile = null
-                                        if (hasSshCreds) {
-                                            vm.openSshTerminal(item.command, profile)
-                                        } else {
-                                            HearthFormat.copyToClipboard(context, item.title, item.command)
-                                            HearthFormat.openSshClient(context, rawTarget, fallbackUrl)
-                                                .onSuccess {
-                                                    vm.postNotice("Copied: ${item.title}. Add SSH credentials in Settings > OpenWrt & SSH.")
-                                                }
-                                                .onFailure { err ->
-                                                    vm.postNotice("Command copied. ${err.message.orEmpty()}")
-                                                }
-                                        }
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Run over SSH",
-                                        tint = cs.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = cs.surfaceContainerLow,
-                                ) {
-                                    Text(
-                                        text = item.command,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.5.sp,
-                                        ),
-                                        color = cs.primary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
-                                }
-                                Text(
-                                    text = item.note,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
-                                )
-                            }
-                            if (idx < commands.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    color = cs.outlineVariant.copy(alpha = 0.45f),
-                                )
-                            }
-                        }
-                    }
-                }
+        QuickCommandsSheet(
+            title = "${profile.label} SSH commands",
+            subtitle = if (hasSshCreds) {
+                "Runs in the built-in SSH terminal (${authMode.label})."
+            } else {
+                "Add credentials in Settings > OpenWrt & SSH, or use an external SSH app."
+            },
+            commands = commands,
+            onRunCommand = { item ->
                 if (hasSshCreds) {
-                    OpsPrimaryButton(
-                        text = "Open ${profile.label} terminal",
-                        icon = Icons.Rounded.Terminal,
-                        onClick = {
-                            activeCmdProfile = null
-                            vm.openSshTerminal(null, profile)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    vm.openSshTerminal(item.command, profile)
                 } else {
-                    OpsPrimaryButton(
-                        text = "Configure SSH credentials",
-                        icon = Icons.Rounded.Terminal,
-                        onClick = {
-                            activeCmdProfile = null
-                            vm.selectTab(4)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    HearthFormat.copyToClipboard(context, item.title, item.command)
+                    HearthFormat.openSshClient(context, rawTarget, fallbackUrl)
+                        .onSuccess {
+                            vm.postNotice("Copied: ${item.title}. Add SSH credentials in Settings > OpenWrt & SSH.")
+                        }
+                        .onFailure { err ->
+                            vm.postNotice("Command copied. ${err.message.orEmpty()}")
+                        }
                 }
-                OpsQuietButton(
-                    text = "Open external SSH app",
-                    onClick = {
-                        activeCmdProfile = null
-                        HearthFormat.openSshClient(context, rawTarget, fallbackUrl)
-                            .onFailure { err -> vm.postNotice(err.message ?: "Unable to open SSH app.") }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
+            },
+            primaryActionLabel = if (hasSshCreds) "Open ${profile.label} terminal" else "Configure SSH credentials",
+            onPrimaryAction = {
+                if (hasSshCreds) vm.openSshTerminal(null, profile) else vm.selectTab(4)
+            },
+            onOpenExternalSsh = {
+                HearthFormat.openSshClient(context, rawTarget, fallbackUrl)
+                    .onFailure { err -> vm.postNotice(err.message ?: "Unable to open SSH app.") }
+            },
+            onDismiss = { activeCmdProfile = null },
+        )
     }
 }
 

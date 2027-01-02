@@ -97,14 +97,16 @@ fun DockerTab(
         return
     }
 
+    val containersByProject = remember(state.containers) {
+        state.containers.groupBy { it.composeProject.lowercase() }
+    }
     val updateContainerCount = remember(state.containers, state.imageUpdates) {
         state.containers.count { state.imageUpdates[it.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE }
     }
-    val updateStackCount = remember(state.stacks, state.containers, state.imageUpdates) {
+    val updateStackCount = remember(state.stacks, containersByProject, state.imageUpdates) {
         state.stacks.count { stack ->
-            state.containers.any { c ->
-                c.composeProject.equals(stack.name, ignoreCase = true) &&
-                    state.imageUpdates[c.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE
+            containersByProject[stack.name.lowercase()].orEmpty().any { c ->
+                state.imageUpdates[c.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE
             }
         }
     }
@@ -127,14 +129,13 @@ fun DockerTab(
         }
     }
 
-    val filteredStacks = remember(state.stacks, state.containers, state.imageUpdates, state.dockerQuery, state.dockerFilter) {
+    val filteredStacks = remember(state.stacks, containersByProject, state.imageUpdates, state.dockerQuery, state.dockerFilter) {
         val q = state.dockerQuery.trim().lowercase()
         state.stacks.filter { s ->
             val matchFilter = when (state.dockerFilter) {
                 DockerFilter.ALL -> true
-                DockerFilter.UPDATES -> state.containers.any { c ->
-                    c.composeProject.equals(s.name, ignoreCase = true) &&
-                        state.imageUpdates[c.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE
+                DockerFilter.UPDATES -> containersByProject[s.name.lowercase()].orEmpty().any { c ->
+                    state.imageUpdates[c.id]?.status == ImageUpdateStatus.UPDATE_AVAILABLE
                 }
                 DockerFilter.RUNNING -> s.isActive
                 DockerFilter.STOPPED -> !s.isActive
@@ -258,8 +259,7 @@ fun DockerTab(
                         }
 
                         itemsIndexed(filteredStacks, key = { _, item -> "stack-${item.id}" }) { idx, stack ->
-                            val stackContainers = state.containers
-                                .filter { it.composeProject.equals(stack.name, ignoreCase = true) }
+                            val stackContainers = containersByProject[stack.name.lowercase()].orEmpty()
                             val stackUpdates = stackContainers.mapNotNull { state.imageUpdates[it.id] }
                             val updateAvailCount = stackUpdates.count { it.status == ImageUpdateStatus.UPDATE_AVAILABLE }
                             val allUpToDate = stackContainers.isNotEmpty() &&

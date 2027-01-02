@@ -16,8 +16,8 @@ object HearthChangelog {
                 "Cached per-endpoint Docker update checks across app restarts and WorkManager background scans.",
                 "Automatic stale update re-check (1 hour) on launch and resume, with endpoint switch guards and a 5-minute error cooldown.",
                 "Warm Hearth (Ember & Stone) tonal surfaces, typography scale, and WCAG AA contrast across Light, Dark, and Material You themes.",
-                "Hardened OpenWrt ubus and Pi-hole v6 session logins, NonCancellable Portainer recreate rollbacks, and SSH session handoffs.",
-                "Added in-app changelog under Settings > About.",
+                "Hardened OpenWrt ubus rollback/interface safety, IPv6 HTTP guard, registry redirects, Portainer log/recreate edge cases, and SSH session/password handling.",
+                "Fixed Terminal pinch-to-zoom, App Lock SAF picker flow, system bar contrast on theme overrides, and added in-app changelog under Settings > About.",
             ),
         ),
         ChangelogRelease(

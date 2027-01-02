@@ -45,6 +45,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dev.hearth.BuildConfig
+import com.dev.hearth.data.model.DeviceEndpointConfig
+import com.dev.hearth.data.model.DiscoveryCandidate
 import com.dev.hearth.data.model.DiscoveryTarget
 import com.dev.hearth.data.model.NotificationSettings
 import com.dev.hearth.data.model.SshAuthMode
@@ -111,6 +113,130 @@ private fun SettingsModalSheet(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+internal fun LanDiscoveryContent(
+    state: HearthUiState,
+    extraSubnet: String,
+    onExtraSubnetChange: (String) -> Unit,
+    currentConfig: DeviceEndpointConfig,
+    onScan: () -> Unit,
+    onCancel: () -> Unit,
+    onFillEmpty: (DeviceEndpointConfig, Int) -> Unit,
+    onUseCandidate: (DiscoveryCandidate) -> Unit,
+    vm: HearthViewModel,
+    showNetworkHint: Boolean = true,
+    showDetail: Boolean = true,
+    markAdded: Boolean = false,
+) {
+    OutlinedTextField(
+        value = extraSubnet,
+        onValueChange = onExtraSubnetChange,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        label = { Text("Extra subnet (optional)") },
+        placeholder = { Text("192.168.100") },
+        singleLine = true,
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (state.scanning) {
+            OpsOutlinedButton(text = "Cancel", onClick = onCancel)
+        } else {
+            OpsPrimaryButton(
+                text = "Scan network",
+                icon = Icons.Rounded.Radar,
+                onClick = onScan,
+            )
+        }
+        if (state.scanCandidates.isNotEmpty() && !state.scanning) {
+            OpsOutlinedButton(
+                text = "Fill empty fields",
+                onClick = {
+                    var updated = currentConfig
+                    var appliedCount = 0
+                    state.scanCandidates.forEach { cand ->
+                        if (configFieldForTarget(updated, cand.target).isBlank()) {
+                            updated = vm.applyCandidateToConfig(updated, cand)
+                            appliedCount += 1
+                        }
+                    }
+                    onFillEmpty(updated, appliedCount)
+                },
+            )
+        }
+    }
+    OpsOverlayProgress(visible = state.scanning)
+    if (showNetworkHint) {
+        state.scanHint.subnetPrefix?.let { prefix ->
+            val gw = state.scanHint.gatewayIpv4 ?: "-"
+            val dnsText = state.scanHint.dnsServers.ifEmpty { listOf("-") }.joinToString(", ")
+            Text(
+                text = "$prefix.0/24 · gw $gw · dns $dnsText",
+                style = tabularStyle(MaterialTheme.typography.labelSmall),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    if (state.scanStatus.isNotBlank()) {
+        Text(state.scanStatus, style = MaterialTheme.typography.bodySmall)
+    }
+    state.scanError?.let { err ->
+        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    if (state.scanCandidates.isNotEmpty()) {
+        OpsPanel {
+            state.scanCandidates.forEachIndexed { idx, cand ->
+                if (idx > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                }
+                val alreadySet = markAdded && configFieldForTarget(currentConfig, cand.target) == cand.url
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(cand.target.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = cand.url,
+                            style = tabularStyle(MaterialTheme.typography.bodySmall),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (showDetail) {
+                            Text(
+                                text = cand.detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    OpsQuietButton(
+                        text = if (alreadySet) "Added" else "Use",
+                        color = if (alreadySet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                        onClick = { onUseCandidate(cand) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun configFieldForTarget(cfg: DeviceEndpointConfig, target: DiscoveryTarget): String = when (target) {
+    DiscoveryTarget.ONT -> cfg.ontUrl
+    DiscoveryTarget.SWITCH -> cfg.switchUrl
+    DiscoveryTarget.OPENWRT_WEB -> cfg.openWrtWebUrl
+    DiscoveryTarget.OPENWRT_UBUS -> cfg.openWrtUbusUrl
+    DiscoveryTarget.PORTAINER -> cfg.portainerUrl
+    DiscoveryTarget.GLANCES -> cfg.glancesUrl
+    DiscoveryTarget.PIHOLE -> cfg.piholeUrl
+    DiscoveryTarget.ADGUARD -> cfg.adGuardUrl
+}
+
+@Composable
 internal fun LanDiscoverySheet(
     state: HearthUiState,
     vm: HearthViewModel,
@@ -122,114 +248,22 @@ internal fun LanDiscoverySheet(
         subtitle = "Scans your Wi-Fi /24 subnet for hearth services. Existing URLs are kept unless you tap Use.",
         onDismiss = onDismiss,
     ) {
-        OutlinedTextField(
-            value = extraSubnet,
-            onValueChange = { extraSubnet = it },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            label = { Text("Extra subnet (optional)") },
-            placeholder = { Text("192.168.100") },
-            singleLine = true,
+        LanDiscoveryContent(
+            state = state,
+            extraSubnet = extraSubnet,
+            onExtraSubnetChange = { extraSubnet = it },
+            currentConfig = state.config,
+            onScan = { vm.startLanScan(extraSubnet) },
+            onCancel = vm::cancelLanScan,
+            onFillEmpty = { updated, count ->
+                if (count > 0) vm.saveSettings(updated, state.secrets)
+                else vm.postNotice("All matching fields are already filled.")
+            },
+            onUseCandidate = { cand ->
+                vm.saveSettings(vm.applyCandidateToConfig(state.config, cand), state.secrets)
+            },
+            vm = vm,
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (state.scanning) {
-                OpsOutlinedButton(text = "Cancel", onClick = vm::cancelLanScan)
-            } else {
-                OpsPrimaryButton(
-                    text = "Scan network",
-                    icon = Icons.Rounded.Radar,
-                    onClick = { vm.startLanScan(extraSubnet) },
-                )
-            }
-            if (state.scanCandidates.isNotEmpty() && !state.scanning) {
-                OpsOutlinedButton(
-                    text = "Fill empty fields",
-                    onClick = {
-                        var updated = state.config
-                        var appliedCount = 0
-                        state.scanCandidates.forEach { cand ->
-                            val isEmpty = when (cand.target) {
-                                DiscoveryTarget.ONT -> updated.ontUrl.isBlank()
-                                DiscoveryTarget.SWITCH -> updated.switchUrl.isBlank()
-                                DiscoveryTarget.OPENWRT_WEB -> updated.openWrtWebUrl.isBlank()
-                                DiscoveryTarget.OPENWRT_UBUS -> updated.openWrtUbusUrl.isBlank()
-                                DiscoveryTarget.PORTAINER -> updated.portainerUrl.isBlank()
-                                DiscoveryTarget.GLANCES -> updated.glancesUrl.isBlank()
-                                DiscoveryTarget.PIHOLE -> updated.piholeUrl.isBlank()
-                                DiscoveryTarget.ADGUARD -> updated.adGuardUrl.isBlank()
-                            }
-                            if (isEmpty) {
-                                updated = vm.applyCandidateToConfig(updated, cand)
-                                appliedCount += 1
-                            }
-                        }
-                        if (appliedCount > 0) {
-                            vm.saveSettings(updated, state.secrets)
-                        } else {
-                            vm.postNotice("All matching fields are already filled.")
-                        }
-                    },
-                )
-            }
-        }
-        OpsOverlayProgress(visible = state.scanning)
-        state.scanHint.subnetPrefix?.let { prefix ->
-            val gw = state.scanHint.gatewayIpv4 ?: "-"
-            val dnsText = state.scanHint.dnsServers.ifEmpty { listOf("-") }.joinToString(", ")
-            Text(
-                text = "$prefix.0/24 · gw $gw · dns $dnsText",
-                style = tabularStyle(MaterialTheme.typography.labelSmall),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (state.scanStatus.isNotBlank()) {
-            Text(state.scanStatus, style = MaterialTheme.typography.bodySmall)
-        }
-        state.scanError?.let { err ->
-            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
-        if (state.scanCandidates.isNotEmpty()) {
-            OpsPanel {
-                state.scanCandidates.forEachIndexed { idx, cand ->
-                    if (idx > 0) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(cand.target.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                text = cand.url,
-                                style = tabularStyle(MaterialTheme.typography.bodySmall),
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = cand.detail,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        OpsQuietButton(
-                            text = "Use",
-                            color = MaterialTheme.colorScheme.primary,
-                            onClick = {
-                                val next = vm.applyCandidateToConfig(state.config, cand)
-                                vm.saveSettings(next, state.secrets)
-                            },
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -485,6 +519,7 @@ internal fun OpenWrtSshSettingsSheet(
             onToggleShowKey = { showArmbianKey = !showArmbianKey },
             onPickKeyFile = {
                 pickKeyTarget = SshProfile.ARMBIAN
+                AppLockHelper.beginExternalPicker()
                 pickKeyLauncher.launch(arrayOf("*/*"))
             },
             testKey = "ssh",
@@ -521,6 +556,7 @@ internal fun OpenWrtSshSettingsSheet(
             onToggleShowKey = { showOpenWrtKey = !showOpenWrtKey },
             onPickKeyFile = {
                 pickKeyTarget = SshProfile.OPENWRT
+                AppLockHelper.beginExternalPicker()
                 pickKeyLauncher.launch(arrayOf("*/*"))
             },
             testKey = "ssh_openwrt",
@@ -552,21 +588,12 @@ internal fun AppearanceSettingsSheet(
             labelOf = { it.label },
             onSelect = vm::setThemePreference,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text("Dynamic color (Material You)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text(
-                    "Applies across all tabs including Terminal. Off uses Warm Hearth (Ember & Stone).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(checked = state.dynamicColor, onCheckedChange = vm::setDynamicColor)
-        }
+        SettingsToggleRow(
+            title = "Dynamic color (Material You)",
+            subtitle = "Applies across all tabs including Terminal. Off uses Warm Hearth (Ember & Stone).",
+            checked = state.dynamicColor,
+            onCheckedChange = vm::setDynamicColor,
+        )
     }
 }
 
@@ -809,6 +836,7 @@ internal fun BackupRestoreSheet(
                     else -> {
                         exportError = null
                         pendingExportPass = exportPass
+                        AppLockHelper.beginExternalPicker()
                         createBackupLauncher.launch("hearth-backup-${java.time.LocalDate.now()}.hearthbackup")
                     }
                 }
@@ -822,7 +850,10 @@ internal fun BackupRestoreSheet(
             text = if (restoreUri == null) "Choose backup file" else "Change file",
             icon = Icons.Rounded.FileOpen,
             enabled = !state.backupBusy,
-            onClick = { openBackupLauncher.launch(arrayOf("*/*")) },
+            onClick = {
+                AppLockHelper.beginExternalPicker()
+                openBackupLauncher.launch(arrayOf("*/*"))
+            },
         )
         if (restoreUri != null) {
             Text(
@@ -1003,7 +1034,7 @@ internal fun AboutSettingsSheet(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun SettingsToggleRow(
+internal fun SettingsToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,

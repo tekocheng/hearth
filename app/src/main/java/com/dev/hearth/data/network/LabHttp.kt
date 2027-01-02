@@ -80,24 +80,35 @@ object LabHttp {
         val host = rawHost.trim().lowercase(Locale.ROOT).removeSurrounding("[", "]")
         if (host.isEmpty()) return false
         if (host == "localhost" || host == "::1") return true
-        if (!host.contains('.')) return true
+        // Check IPv6 before dotless hostnames so public IPv6 literals never bypass the plaintext-HTTP guard.
+        if (host.contains(':')) {
+            val addr = host.substringBefore('%')
+            if (addr == "::1") return true
+            if (addr.startsWith("::ffff:")) {
+                return parseIpv4(addr.removePrefix("::ffff:"))?.let(::isPrivateIpv4) == true
+            }
+            val first = addr.substringBefore(':')
+            if (first.length != 4 || !first.all { it in '0'..'9' || it in 'a'..'f' }) return false
+            val value = first.toInt(16)
+            return (value and 0xFE00) == 0xFC00 || (value and 0xFFC0) == 0xFE80
+        }
+        if (!host.contains('.')) {
+            return host.toLongOrNull() == null && !host.startsWith("0x")
+        }
         if (host.endsWith(".lan") || host.endsWith(".local") || host.endsWith(".home.arpa") || host.endsWith(".ts.net")) {
             return true
         }
-        val ipv4 = parseIpv4(host)
-        if (ipv4 != null) {
-            val (a, b) = ipv4
-            return a == 10 ||
-                a == 127 ||
-                (a == 192 && b == 168) ||
-                (a == 172 && b in 16..31) ||
-                (a == 169 && b == 254) ||
-                (a == 100 && b in 64..127)
-        }
-        if (host.contains(':')) {
-            return host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")
-        }
-        return false
+        return parseIpv4(host)?.let(::isPrivateIpv4) == true
+    }
+
+    private fun isPrivateIpv4(ipv4: IntArray): Boolean {
+        val (a, b) = ipv4
+        return a == 10 ||
+            a == 127 ||
+            (a == 192 && b == 168) ||
+            (a == 172 && b in 16..31) ||
+            (a == 169 && b == 254) ||
+            (a == 100 && b in 64..127)
     }
 
     private fun parseIpv4(host: String): IntArray? {
@@ -132,8 +143,12 @@ object LabHttp {
         return uri
     }
 
-    fun normalizeBaseUrl(raw: String): String =
-        parseApiUri(raw).toString().trimEnd('/')
+    fun normalizeBaseUrl(raw: String): String {
+        val uri = parseApiUri(raw)
+        val scheme = uri.scheme.lowercase(Locale.ROOT)
+        val path = uri.rawPath.orEmpty().trimEnd('/')
+        return "$scheme://${uri.rawAuthority}$path"
+    }
 
     fun normalizeWebUrl(raw: String): URI {
         val clean = raw.trim()
@@ -170,6 +185,11 @@ object LabHttp {
     fun encodePathSegment(raw: String): String =
         URLEncoder.encode(raw, "UTF-8").replace("+", "%20").replace("%7E", "~")
 
+    val defaultConnectionFactory: (URI) -> HttpURLConnection = { uri ->
+        (uri.toURL().openConnection() as? HttpURLConnection)
+            ?: throw IOException("Unsupported connection type.")
+    }
+
     fun execute(
         url: String,
         method: String = "GET",
@@ -178,10 +198,7 @@ object LabHttp {
         connectTimeoutMs: Int = 8_000,
         readTimeoutMs: Int = 20_000,
         followRedirects: Boolean = true,
-        connectionFactory: (URI) -> HttpURLConnection = { uri ->
-            (uri.toURL().openConnection() as? HttpURLConnection)
-                ?: throw IOException("Unsupported connection type.")
-        },
+        connectionFactory: (URI) -> HttpURLConnection = defaultConnectionFactory,
     ): LabHttpResponse {
         var currentUri = parseApiUri(url)
         var currentMethod = method.uppercase(Locale.ROOT)

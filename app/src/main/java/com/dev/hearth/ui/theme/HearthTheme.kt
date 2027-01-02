@@ -1,5 +1,6 @@
 package com.dev.hearth.ui.theme
 
+import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,14 +14,17 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.dev.hearth.data.model.TerminalStyle
 
 // Warm Hearth (Ember & Stone): warm architectural stone neutrals paired with one terracotta ember accent.
@@ -92,7 +96,6 @@ private val HearthDarkColors = darkColorScheme(
 data class LabSemanticColors(
     val ok: Color,
     val warning: Color,
-    val onOk: Color,
     val onWarning: Color,
     val okContainer: Color,
     val warningContainer: Color,
@@ -101,7 +104,6 @@ data class LabSemanticColors(
 private val LightSemanticColors = LabSemanticColors(
     ok = Color(0xFF16653E),
     warning = Color(0xFF8A4606),
-    onOk = Color(0xFFFFFFFF),
     onWarning = Color(0xFFFFFFFF),
     okContainer = Color(0xFFDAF0E3),
     warningContainer = Color(0xFFF9E6CE),
@@ -110,7 +112,6 @@ private val LightSemanticColors = LabSemanticColors(
 private val DarkSemanticColors = LabSemanticColors(
     ok = Color(0xFF54C688),
     warning = Color(0xFFEBB04E),
-    onOk = Color(0xFF092415),
     onWarning = Color(0xFF1F1304),
     okContainer = Color(0xFF163826),
     warningContainer = Color(0xFF3E2B10),
@@ -228,6 +229,15 @@ fun HearthTheme(
         }
         darkTheme -> HearthDarkColors
         else -> HearthLightColors
+    }
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
     }
     val semantics = if (darkTheme) DarkSemanticColors else LightSemanticColors
     CompositionLocalProvider(LocalLabSemanticColors provides semantics) {

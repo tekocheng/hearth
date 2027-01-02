@@ -19,10 +19,7 @@ import java.net.URI
 import java.util.Locale
 
 class GlancesClient(
-    private val connectionFactory: (URI) -> HttpURLConnection = { uri ->
-        (uri.toURL().openConnection() as? HttpURLConnection)
-            ?: throw IOException("Unsupported connection type.")
-    },
+    private val connectionFactory: (URI) -> HttpURLConnection = LabHttp.defaultConnectionFactory,
 ) {
     suspend fun fetchSummary(baseUrl: String): GlancesSummary = withContext(Dispatchers.IO) {
         val base = LabHttp.normalizeBaseUrl(baseUrl)

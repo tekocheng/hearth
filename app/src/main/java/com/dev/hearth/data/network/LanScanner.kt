@@ -45,14 +45,13 @@ object LanScanner {
         val gateway = props.routes
             .firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
             ?.gateway?.hostAddress
-            ?.takeIf { it != "0.0.0.0" }
+            ?.takeIf { it != "0.0.0.0" && LabHttp.isPrivateOrLocalHost(it) }
         val dns = props.dnsServers
             .mapNotNull { it as? Inet4Address }
             .mapNotNull { it.hostAddress }
             .filter { LabHttp.isPrivateOrLocalHost(it) }
             .distinct()
         return NetworkHint(
-            localIpv4 = localIp,
             subnetPrefix = localIp?.let(::deriveIpv4Prefix),
             gatewayIpv4 = gateway,
             dnsServers = dns,

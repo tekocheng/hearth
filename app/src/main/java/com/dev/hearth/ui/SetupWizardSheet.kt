@@ -8,26 +8,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -40,10 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.dev.hearth.data.model.DiscoveryTarget
 import com.dev.hearth.data.model.NotificationSettings
 import com.dev.hearth.data.network.HearthMonitorWorker
 
@@ -54,7 +45,7 @@ private val WIZARD_STEP_TITLES = listOf(
     "Alerts & save",
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SetupWizardSheet(
     state: HearthUiState,
@@ -162,97 +153,20 @@ fun SetupWizardSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedTextField(
-                            value = extraSubnet,
-                            onValueChange = { extraSubnet = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            label = { Text("Extra subnet (optional)") },
-                            placeholder = { Text("192.168.100") },
-                            singleLine = true,
+                        LanDiscoveryContent(
+                            state = state,
+                            extraSubnet = extraSubnet,
+                            onExtraSubnetChange = { extraSubnet = it },
+                            currentConfig = draftConfig,
+                            onScan = { vm.startLanScan(extraSubnet) },
+                            onCancel = vm::cancelLanScan,
+                            onFillEmpty = { updated, _ -> draftConfig = updated },
+                            onUseCandidate = { cand -> draftConfig = vm.applyCandidateToConfig(draftConfig, cand) },
+                            vm = vm,
+                            showNetworkHint = false,
+                            showDetail = false,
+                            markAdded = true,
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (state.scanning) {
-                                OpsOutlinedButton(text = "Cancel", onClick = vm::cancelLanScan)
-                            } else {
-                                OpsPrimaryButton(
-                                    text = "Scan network",
-                                    icon = Icons.Rounded.Radar,
-                                    onClick = { vm.startLanScan(extraSubnet) },
-                                )
-                            }
-                            if (state.scanCandidates.isNotEmpty() && !state.scanning) {
-                                OpsOutlinedButton(
-                                    text = "Fill empty fields",
-                                    onClick = {
-                                        var updated = draftConfig
-                                        state.scanCandidates.forEach { cand ->
-                                            val isEmpty = when (cand.target) {
-                                                DiscoveryTarget.ONT -> updated.ontUrl.isBlank()
-                                                DiscoveryTarget.SWITCH -> updated.switchUrl.isBlank()
-                                                DiscoveryTarget.OPENWRT_WEB -> updated.openWrtWebUrl.isBlank()
-                                                DiscoveryTarget.OPENWRT_UBUS -> updated.openWrtUbusUrl.isBlank()
-                                                DiscoveryTarget.PORTAINER -> updated.portainerUrl.isBlank()
-                                                DiscoveryTarget.GLANCES -> updated.glancesUrl.isBlank()
-                                                DiscoveryTarget.PIHOLE -> updated.piholeUrl.isBlank()
-                                                DiscoveryTarget.ADGUARD -> updated.adGuardUrl.isBlank()
-                                            }
-                                            if (isEmpty) updated = vm.applyCandidateToConfig(updated, cand)
-                                        }
-                                        draftConfig = updated
-                                    },
-                                )
-                            }
-                        }
-                        OpsOverlayProgress(visible = state.scanning)
-                        if (state.scanStatus.isNotBlank()) {
-                            Text(state.scanStatus, style = MaterialTheme.typography.bodySmall)
-                        }
-                        state.scanError?.let { err ->
-                            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
-                        if (state.scanCandidates.isNotEmpty()) {
-                            OpsPanel {
-                                state.scanCandidates.forEachIndexed { idx, cand ->
-                                    if (idx > 0) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                                    }
-                                    val alreadySet = when (cand.target) {
-                                        DiscoveryTarget.ONT -> draftConfig.ontUrl == cand.url
-                                        DiscoveryTarget.SWITCH -> draftConfig.switchUrl == cand.url
-                                        DiscoveryTarget.OPENWRT_WEB -> draftConfig.openWrtWebUrl == cand.url
-                                        DiscoveryTarget.OPENWRT_UBUS -> draftConfig.openWrtUbusUrl == cand.url
-                                        DiscoveryTarget.PORTAINER -> draftConfig.portainerUrl == cand.url
-                                        DiscoveryTarget.GLANCES -> draftConfig.glancesUrl == cand.url
-                                        DiscoveryTarget.PIHOLE -> draftConfig.piholeUrl == cand.url
-                                        DiscoveryTarget.ADGUARD -> draftConfig.adGuardUrl == cand.url
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                            Text(cand.target.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                            Text(
-                                                text = cand.url,
-                                                style = tabularStyle(MaterialTheme.typography.bodySmall),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        OpsQuietButton(
-                                            text = if (alreadySet) "Added" else "Use",
-                                            color = if (alreadySet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                                            onClick = { draftConfig = vm.applyCandidateToConfig(draftConfig, cand) },
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     1 -> {
@@ -355,21 +269,21 @@ fun SetupWizardSheet(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                WizardNotifRow(
+                                SettingsToggleRow(
                                     title = "Docker image updates",
                                     subtitle = "Throttled to at most every 6h.",
                                     checked = draftNotif.dockerUpdatesEnabled,
                                     onCheckedChange = { on -> applyNotifToggle { it.copy(dockerUpdatesEnabled = on) } },
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                                WizardNotifRow(
+                                SettingsToggleRow(
                                     title = "New DHCP devices",
                                     subtitle = "First run records existing MACs silently.",
                                     checked = draftNotif.dhcpNewDeviceEnabled,
                                     onCheckedChange = { on -> applyNotifToggle { it.copy(dhcpNewDeviceEnabled = on) } },
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                                WizardNotifRow(
+                                SettingsToggleRow(
                                     title = "Node offline alerts",
                                     subtitle = "Skipped if all nodes drop together.",
                                     checked = draftNotif.nodeDownEnabled,
@@ -416,27 +330,5 @@ fun SetupWizardSheet(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun WizardNotifRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

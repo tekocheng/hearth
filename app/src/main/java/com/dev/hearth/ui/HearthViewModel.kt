@@ -70,6 +70,9 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingSshTestArgs: Pair<DeviceEndpointConfig, HearthSecrets>? = null
     private var scanJob: Job? = null
     private var dockerJob: Job? = null
+    private var reachabilityJob: Job? = null
+    private var logJob: Job? = null
+    private val serviceRefreshJobs = mutableMapOf<String, Job>()
     private var updateCheckJob: Job? = null
     private var lastFailedUpdateCheckMs: Long = 0L
     private var deployingPollJob: Job? = null
@@ -228,41 +231,38 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _uiState.update { it.copy(backupBusy = true) }
             try {
-                val (restored, vaultOk) = withContext(Dispatchers.IO) {
+                val (restored, vaultOk, lockDisabledOnDevice) = withContext(Dispatchers.IO) {
                     val raw = resolver.openInputStream(uri)?.use { stream ->
                         LabHttp.readBytesWithLimit(stream, HearthBackupCodec.MAX_BACKUP_BYTES.toLong(), "Backup file")
                     } ?: throw java.io.IOException("Unable to open selected backup file.")
                     val data = HearthBackupCodec.decryptBackup(raw, passphrase)
-                    store.saveConfig(data.config)
-                    val savedVault = store.saveSecrets(data.secrets)
-                    store.setThemePreference(data.themePreference)
-                    store.setDynamicColorEnabled(data.dynamicColor)
-                    store.setTerminalFontSizeSp(data.terminalFontSizeSp)
-                    store.saveNotificationSettings(data.notificationSettings)
-                    store.saveAppLockSettings(data.appLockSettings)
-                    store.saveKnownHosts(data.knownHosts)
-                    store.saveSshHistory(data.sshHistory)
-                    if (data.config.hasAnyEndpoint()) {
+                    val canAuth = AppLockHelper.canAuthenticate(getApplication())
+                    val clampedLock = if (data.appLockSettings.enabled && !canAuth) {
+                        data.appLockSettings.copy(enabled = false)
+                    } else {
+                        data.appLockSettings
+                    }
+                    val lockClamped = data.appLockSettings.enabled && !canAuth
+                    val adjusted = data.copy(appLockSettings = clampedLock)
+                    store.saveConfig(adjusted.config)
+                    val savedVault = store.saveSecrets(adjusted.secrets)
+                    store.setThemePreference(adjusted.themePreference)
+                    store.setDynamicColorEnabled(adjusted.dynamicColor)
+                    store.setTerminalFontSizeSp(adjusted.terminalFontSizeSp)
+                    store.saveNotificationSettings(adjusted.notificationSettings)
+                    store.saveAppLockSettings(adjusted.appLockSettings)
+                    store.saveKnownHosts(adjusted.knownHosts)
+                    store.saveSshHistory(adjusted.sshHistory)
+                    if (adjusted.config.hasAnyEndpoint()) {
                         store.setCompletedWizard(true)
                     }
-                    data to savedVault
+                    val persistedSecrets = if (savedVault) adjusted.secrets else store.getSecrets()
+                    Triple(adjusted.copy(secrets = persistedSecrets), savedVault, lockClamped)
                 }
-                openWrt.clearSession()
-                val prevPiholeSession = pihole.invalidateSessionSync()
-                if (prevPiholeSession != null && prevPiholeUrl.isNotBlank()) {
-                    viewModelScope.launch {
-                        runCatching { pihole.deleteRawSession(prevPiholeUrl, prevPiholeSession.first, prevPiholeSession.second) }
-                    }
-                }
-                dockerJob?.cancel()
-                dockerJob = null
-                updateCheckJob?.cancel()
-                updateCheckJob = null
-                lastFailedUpdateCheckMs = 0L
-                deployingPollJob?.cancel()
-                deployingPollJob = null
-                deployingPollCount = 0
-                store.clearCachedDockerUpdates()
+                invalidateServiceSessions(prevPiholeUrl)
+                resetPortainerJobsAndCache()
+                cancelNonDockerRefreshJobs()
+                if (!restored.appLockSettings.enabled) appBackgroundedAtMs = 0L
                 HearthMonitorScheduler.syncSchedule(getApplication(), restored.notificationSettings)
                 _uiState.update {
                     it.copy(
@@ -273,6 +273,7 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                         terminalFontSizeSp = restored.terminalFontSizeSp,
                         notificationSettings = restored.notificationSettings,
                         appLockSettings = restored.appLockSettings,
+                        isAppLocked = if (restored.appLockSettings.enabled) it.isAppLocked else false,
                         sshKnownHosts = restored.knownHosts,
                         sshHistory = restored.sshHistory,
                         activeEndpointId = restored.config.portainerEndpointId,
@@ -284,12 +285,30 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                         stacksError = null,
                         dockerError = null,
                         updateCheckStatus = "",
+                        glances = null,
+                        glancesError = null,
+                        pihole = null,
+                        piholeError = null,
+                        adGuard = null,
+                        adGuardError = null,
+                        dhcpLeases = emptyList(),
+                        dhcpError = null,
+                        openWrtBoard = null,
+                        openWrtInterfaces = emptyList(),
+                        openWrtDhcpPools = emptyList(),
+                        openWrtStaticLeases = emptyList(),
+                        openWrtDhcpPoolsError = null,
+                        openWrtSqm = emptyList(),
+                        openWrtSqmError = null,
+                        openWrtFirewall = null,
+                        openWrtFirewallError = null,
+                        openWrtError = null,
                         settingsRevision = it.settingsRevision + 1,
                         testResults = emptyMap(),
-                        noticeMessage = if (vaultOk) {
-                            "Backup restored. Refreshing services..."
-                        } else {
-                            "Settings restored, but encrypting secrets in Android Keystore failed."
+                        noticeMessage = when {
+                            !vaultOk -> "Settings restored, but encrypting secrets in Android Keystore failed."
+                            lockDisabledOnDevice -> "Backup restored (App lock disabled because this phone has no screen lock)."
+                            else -> "Backup restored. Refreshing services..."
                         },
                     )
                 }
@@ -411,9 +430,10 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         cancelLanScan()
         store.setCompletedWizard(true)
         _uiState.update { it.copy(showSetupWizard = false) }
-        saveSettings(config, secrets)
         // Persist URLs and secrets before scheduling WorkManager so the first tick sees saved endpoints.
-        updateNotificationSettings(notifications)
+        saveSettings(config, secrets) {
+            updateNotificationSettings(notifications)
+        }
     }
 
     fun setDockerViewMode(mode: DockerViewMode) {
@@ -447,7 +467,18 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(activeSshProfile = profile) }
     }
 
-    fun selectPortainerEndpoint(endpointId: Int) {
+    private fun invalidateServiceSessions(prevPiholeUrl: String) {
+        openWrt.clearSession()
+        // Bump generation synchronously before launching DELETE so overlapping refreshes cannot restore a stale sid.
+        val prevPiholeSession = pihole.invalidateSessionSync()
+        if (prevPiholeSession != null && prevPiholeUrl.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching { pihole.deleteRawSession(prevPiholeUrl, prevPiholeSession.first, prevPiholeSession.second) }
+            }
+        }
+    }
+
+    private fun resetPortainerJobsAndCache() {
         dockerJob?.cancel()
         dockerJob = null
         updateCheckJob?.cancel()
@@ -457,6 +488,20 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         deployingPollJob = null
         deployingPollCount = 0
         store.clearCachedDockerUpdates()
+    }
+
+    private fun cancelNonDockerRefreshJobs() {
+        reachabilityJob?.cancel()
+        reachabilityJob = null
+        logJob?.cancel()
+        logJob = null
+        serviceRefreshJobs.values.forEach { it.cancel() }
+        serviceRefreshJobs.clear()
+        openWrtActions.cancelRefresh()
+    }
+
+    fun selectPortainerEndpoint(endpointId: Int) {
+        resetPortainerJobsAndCache()
         val cfg = _uiState.value.config.copy(portainerEndpointId = endpointId)
         store.saveConfig(cfg)
         _uiState.update {
@@ -475,62 +520,92 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         refreshDocker()
     }
 
-    fun saveSettings(config: DeviceEndpointConfig, secrets: HearthSecrets) {
+    fun saveSettings(
+        config: DeviceEndpointConfig,
+        secrets: HearthSecrets,
+        onPersisted: (() -> Unit)? = null,
+    ) {
         val prevConfig = _uiState.value.config
         val prevSecrets = _uiState.value.secrets
         val prevPiholeUrl = prevConfig.piholeUrl
         val portainerTargetChanged = prevConfig.portainerUrl.trim() != config.portainerUrl.trim() ||
-            prevSecrets.portainerApiKey != secrets.portainerApiKey
-        store.saveConfig(config)
-        val vaultOk = store.saveSecrets(secrets)
-        openWrt.clearSession()
-        // Bump generation synchronously before launching DELETE so overlapping refreshes cannot restore a stale sid.
-        val prevPiholeSession = pihole.invalidateSessionSync()
-        if (prevPiholeSession != null && prevPiholeUrl.isNotBlank()) {
-            viewModelScope.launch {
-                runCatching { pihole.deleteRawSession(prevPiholeUrl, prevPiholeSession.first, prevPiholeSession.second) }
+            prevSecrets.portainerApiKey != secrets.portainerApiKey ||
+            prevConfig.portainerEndpointId != config.portainerEndpointId
+        val glancesChanged = prevConfig.glancesUrl.trim() != config.glancesUrl.trim()
+        val piholeChanged = prevConfig.piholeUrl.trim() != config.piholeUrl.trim() ||
+            prevSecrets.piholePassword != secrets.piholePassword
+        val adGuardChanged = prevConfig.adGuardUrl.trim() != config.adGuardUrl.trim() ||
+            prevConfig.adGuardUsername.trim() != config.adGuardUsername.trim() ||
+            prevSecrets.adGuardPassword != secrets.adGuardPassword
+        val openWrtChanged = prevConfig.openWrtUbusUrl.trim() != config.openWrtUbusUrl.trim() ||
+            prevConfig.openWrtUsername.trim() != config.openWrtUsername.trim() ||
+            prevSecrets.openWrtPassword != secrets.openWrtPassword
+
+        invalidateServiceSessions(prevPiholeUrl)
+        if (portainerTargetChanged) resetPortainerJobsAndCache()
+        if (glancesChanged) serviceRefreshJobs.remove("glances")?.cancel()
+        if (piholeChanged) serviceRefreshJobs.remove("pihole")?.cancel()
+        if (adGuardChanged) serviceRefreshJobs.remove("adguard")?.cancel()
+        if (openWrtChanged) {
+            serviceRefreshJobs.remove("dhcp")?.cancel()
+            openWrtActions.cancelRefresh()
+        }
+
+        viewModelScope.launch {
+            val (vaultOk, persistedSecrets) = withContext(Dispatchers.IO) {
+                store.saveConfig(config)
+                val ok = store.saveSecrets(secrets)
+                ok to if (ok) secrets else store.getSecrets()
             }
-        }
-        if (portainerTargetChanged) {
-            dockerJob?.cancel()
-            dockerJob = null
-            updateCheckJob?.cancel()
-            updateCheckJob = null
-            lastFailedUpdateCheckMs = 0L
-            deployingPollJob?.cancel()
-            deployingPollJob = null
-            deployingPollCount = 0
-            store.clearCachedDockerUpdates()
-        }
-        _uiState.update {
-            val base = it.copy(
-                config = config,
-                secrets = secrets,
-                activeEndpointId = config.portainerEndpointId ?: if (portainerTargetChanged) null else it.activeEndpointId,
-                settingsRevision = it.settingsRevision + 1,
-                testResults = emptyMap(),
-                noticeMessage = if (vaultOk) {
-                    "Settings saved. Secrets encrypted in Android Keystore."
-                } else {
-                    "URLs saved, but encrypting secrets in Android Keystore failed."
-                },
-            )
-            if (portainerTargetChanged) {
-                base.copy(
-                    endpoints = emptyList(),
-                    stacks = emptyList(),
-                    containers = emptyList(),
-                    diskSummary = null,
-                    imageUpdates = emptyMap(),
-                    stacksError = null,
-                    dockerError = null,
-                    updateCheckStatus = "",
+            _uiState.update {
+                var next = it.copy(
+                    config = config,
+                    secrets = persistedSecrets,
+                    activeEndpointId = config.portainerEndpointId ?: if (portainerTargetChanged) null else it.activeEndpointId,
+                    settingsRevision = it.settingsRevision + 1,
+                    testResults = emptyMap(),
+                    noticeMessage = if (vaultOk) {
+                        "Settings saved. Secrets encrypted in Android Keystore."
+                    } else {
+                        "URLs saved, but encrypting secrets in Android Keystore failed."
+                    },
                 )
-            } else {
-                base
+                if (portainerTargetChanged) {
+                    next = next.copy(
+                        endpoints = emptyList(),
+                        stacks = emptyList(),
+                        containers = emptyList(),
+                        diskSummary = null,
+                        imageUpdates = emptyMap(),
+                        stacksError = null,
+                        dockerError = null,
+                        updateCheckStatus = "",
+                    )
+                }
+                if (glancesChanged) next = next.copy(glances = null, glancesError = null)
+                if (piholeChanged) next = next.copy(pihole = null, piholeError = null)
+                if (adGuardChanged) next = next.copy(adGuard = null, adGuardError = null)
+                if (openWrtChanged) {
+                    next = next.copy(
+                        dhcpLeases = emptyList(),
+                        dhcpError = null,
+                        openWrtBoard = null,
+                        openWrtInterfaces = emptyList(),
+                        openWrtDhcpPools = emptyList(),
+                        openWrtStaticLeases = emptyList(),
+                        openWrtDhcpPoolsError = null,
+                        openWrtSqm = emptyList(),
+                        openWrtSqmError = null,
+                        openWrtFirewall = null,
+                        openWrtFirewallError = null,
+                        openWrtError = null,
+                    )
+                }
+                next
             }
+            onPersisted?.invoke()
+            refreshAll()
         }
-        refreshAll()
     }
 
     fun refreshAll() {
@@ -544,32 +619,45 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun <T> launchRefresh(
+        key: String,
         setLoading: (HearthUiState) -> HearthUiState,
         onSuccess: (HearthUiState, T) -> HearthUiState,
         onFailure: (HearthUiState, String) -> HearthUiState,
         fallbackError: String,
         block: suspend () -> T,
     ) {
-        viewModelScope.launch {
+        serviceRefreshJobs.remove(key)?.cancel()
+        val job = viewModelScope.launch {
+            val myJob = coroutineContext[Job]
             _uiState.update(setLoading)
             try {
                 val result = block()
-                _uiState.update { onSuccess(it, result) }
+                if (serviceRefreshJobs[key] === myJob) {
+                    _uiState.update { onSuccess(it, result) }
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
-                _uiState.update { onFailure(it, err.message ?: fallbackError) }
+                if (serviceRefreshJobs[key] === myJob) {
+                    _uiState.update { onFailure(it, err.message ?: fallbackError) }
+                }
             }
+        }
+        serviceRefreshJobs[key] = job
+        job.invokeOnCompletion {
+            if (serviceRefreshJobs[key] === job) serviceRefreshJobs.remove(key)
         }
     }
 
     fun refreshGlances() {
         val url = _uiState.value.config.glancesUrl
         if (url.isBlank()) {
+            serviceRefreshJobs.remove("glances")?.cancel()
             _uiState.update { it.copy(glances = null, glancesLoading = false, glancesError = null) }
             return
         }
         launchRefresh(
+            key = "glances",
             setLoading = { it.copy(glancesLoading = true, glancesError = null) },
             onSuccess = { cur, summary -> cur.copy(glances = summary, glancesLoading = false, glancesError = null) },
             onFailure = { cur, msg -> cur.copy(glancesLoading = false, glancesError = msg) },
@@ -693,8 +781,10 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshReachability() {
+        reachabilityJob?.cancel()
         val cfg = _uiState.value.config
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
+            val myJob = coroutineContext[Job]
             _uiState.update { it.copy(reachabilityLoading = true) }
             val results = coroutineScope {
                 listOf(
@@ -704,7 +794,13 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                     async { ReachabilityChecker.check(DeviceKind.ARMBIAN, cfg.armbianWebUrl.ifBlank { cfg.glancesUrl.ifBlank { cfg.portainerUrl } }) },
                 ).awaitAll()
             }
-            _uiState.update { it.copy(devices = results, reachabilityLoading = false) }
+            if (reachabilityJob === myJob) {
+                _uiState.update { it.copy(devices = results, reachabilityLoading = false) }
+            }
+        }
+        reachabilityJob = job
+        job.invokeOnCompletion {
+            if (reachabilityJob === job) reachabilityJob = null
         }
     }
 
@@ -810,10 +906,12 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         val cfg = _uiState.value.config
         val sec = _uiState.value.secrets
         if (cfg.piholeUrl.isBlank()) {
+            serviceRefreshJobs.remove("pihole")?.cancel()
             _uiState.update { it.copy(pihole = null, piholeLoading = false, piholeError = null) }
             return
         }
         launchRefresh(
+            key = "pihole",
             setLoading = { it.copy(piholeLoading = true, piholeError = null) },
             onSuccess = { cur, summary -> cur.copy(pihole = summary, piholeLoading = false, piholeError = null) },
             onFailure = { cur, msg -> cur.copy(piholeLoading = false, piholeError = msg) },
@@ -827,10 +925,12 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         val cfg = _uiState.value.config
         val sec = _uiState.value.secrets
         if (cfg.adGuardUrl.isBlank()) {
+            serviceRefreshJobs.remove("adguard")?.cancel()
             _uiState.update { it.copy(adGuard = null, adGuardLoading = false, adGuardError = null) }
             return
         }
         launchRefresh(
+            key = "adguard",
             setLoading = { it.copy(adGuardLoading = true, adGuardError = null) },
             onSuccess = { cur, summary -> cur.copy(adGuard = summary, adGuardLoading = false, adGuardError = null) },
             onFailure = { cur, msg -> cur.copy(adGuardLoading = false, adGuardError = msg) },
@@ -844,10 +944,12 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         val cfg = _uiState.value.config
         val sec = _uiState.value.secrets
         if (cfg.openWrtUbusUrl.isBlank() || sec.openWrtPassword.isBlank()) {
+            serviceRefreshJobs.remove("dhcp")?.cancel()
             _uiState.update { it.copy(dhcpLeases = emptyList(), dhcpLoading = false, dhcpError = null) }
             return
         }
         launchRefresh(
+            key = "dhcp",
             setLoading = { it.copy(dhcpLoading = true, dhcpError = null) },
             onSuccess = { cur, leases -> cur.copy(dhcpLeases = leases, dhcpLoading = false, dhcpError = null) },
             onFailure = { cur, msg -> cur.copy(dhcpLoading = false, dhcpError = msg) },
@@ -985,6 +1087,11 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun requestContainerAction(container: DockerContainerItem, action: ContainerPowerAction) {
+        if (container.id in _uiState.value.busyContainerIds) return
+        if (action == ContainerPowerAction.STOP && container.criticality.blocksSelfUpdate) {
+            postNotice("Portainer container cannot be stopped from inside this app.")
+            return
+        }
         if (action == ContainerPowerAction.START) {
             executeContainerAction(container, action)
         } else {
@@ -1343,10 +1450,12 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
     fun openContainerLogs(container: DockerContainerItem) {
         val state = _uiState.value
         val epId = state.activeEndpointId ?: return
+        logJob?.cancel()
         _uiState.update {
             it.copy(logDialog = LogDialogState(container.name, loading = true, text = ""))
         }
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
+            val myJob = coroutineContext[Job]
             try {
                 val text = portainer.fetchLogs(
                     state.config.portainerUrl,
@@ -1355,32 +1464,51 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                     container.id,
                     tail = 120,
                 )
-                _uiState.update {
-                    it.copy(logDialog = LogDialogState(container.name, loading = false, text = text))
+                if (logJob === myJob) {
+                    _uiState.update { cur ->
+                        if (cur.logDialog?.containerName == container.name) {
+                            cur.copy(logDialog = LogDialogState(container.name, loading = false, text = text))
+                        } else {
+                            cur
+                        }
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        logDialog = LogDialogState(
-                            containerName = container.name,
-                            loading = false,
-                            text = "",
-                            error = err.message ?: "Failed to read container logs.",
-                        ),
-                    )
+                if (logJob === myJob) {
+                    _uiState.update { cur ->
+                        if (cur.logDialog?.containerName == container.name) {
+                            cur.copy(
+                                logDialog = LogDialogState(
+                                    containerName = container.name,
+                                    loading = false,
+                                    text = "",
+                                    error = err.message ?: "Failed to read container logs.",
+                                ),
+                            )
+                        } else {
+                            cur
+                        }
+                    }
                 }
             }
+        }
+        logJob = job
+        job.invokeOnCompletion {
+            if (logJob === job) logJob = null
         }
     }
 
     fun dismissLogDialog() {
+        logJob?.cancel()
+        logJob = null
         _uiState.update { it.copy(logDialog = null) }
     }
 
     fun startLanScan(extraPrefixRaw: String) {
         scanJob?.cancel()
+        scanJob = null
         val hint = runCatching { LanScanner.readActiveNetworkHint(getApplication()) }.getOrDefault(NetworkHint())
         val prefixes = buildList {
             hint.subnetPrefix?.let { add(it) }
@@ -1410,7 +1538,8 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        scanJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
+            val myJob = coroutineContext[Job]
             _uiState.update {
                 it.copy(
                     scanHint = hint,
@@ -1424,35 +1553,48 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                 val found = LanScanner.scanSubnets(
                     prefixes = prefixes,
                     hint = hint,
-                    onProgress = { msg -> _uiState.update { it.copy(scanStatus = msg) } },
+                    onProgress = { msg ->
+                        if (scanJob === myJob) _uiState.update { it.copy(scanStatus = msg) }
+                    },
                 )
-                _uiState.update {
-                    it.copy(
-                        scanning = false,
-                        scanStatus = if (found.isEmpty()) {
-                            "No recognized services found on ${prefixes.joinToString(", ")}."
-                        } else {
-                            "Found ${found.size} service candidate(s)."
-                        },
-                        scanCandidates = found,
-                    )
+                if (scanJob === myJob) {
+                    _uiState.update {
+                        it.copy(
+                            scanning = false,
+                            scanStatus = if (found.isEmpty()) {
+                                "No recognized services found on ${prefixes.joinToString(", ")}."
+                            } else {
+                                "Found ${found.size} service candidate(s)."
+                            },
+                            scanCandidates = found,
+                        )
+                    }
                 }
             } catch (_: CancellationException) {
-                _uiState.update { it.copy(scanning = false, scanStatus = "Scan canceled.") }
+                if (scanJob === myJob) {
+                    _uiState.update { it.copy(scanning = false, scanStatus = "Scan canceled.") }
+                }
             } catch (err: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        scanning = false,
-                        scanError = err.message ?: "LAN scan failed.",
-                    )
+                if (scanJob === myJob) {
+                    _uiState.update {
+                        it.copy(
+                            scanning = false,
+                            scanError = err.message ?: "LAN scan failed.",
+                        )
+                    }
                 }
             }
+        }
+        scanJob = job
+        job.invokeOnCompletion {
+            if (scanJob === job) scanJob = null
         }
     }
 
     fun cancelLanScan() {
         scanJob?.cancel()
         scanJob = null
+        _uiState.update { if (it.scanning) it.copy(scanning = false, scanStatus = "Scan canceled.") else it }
     }
 
     fun applyCandidateToConfig(cfg: DeviceEndpointConfig, candidate: DiscoveryCandidate): DeviceEndpointConfig =
@@ -1669,6 +1811,7 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
         dockerJob?.cancel()
         updateCheckJob?.cancel()
         deployingPollJob?.cancel()
+        cancelNonDockerRefreshJobs()
         // Keep SshSessionHub alive across Activity/ViewModel recreation; user disconnects explicitly or via notification.
     }
 
@@ -1713,13 +1856,12 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                     ImageUpdateStatus.UP_TO_DATE -> Unit
                 }
             }
-            val denominator = if (totalContainers > 0) totalContainers else updates.size
             return when {
                 avail > 0 && errs > 0 -> "$avail update(s) available, $errs check(s) failed."
                 avail > 0 -> "$avail container(s) have a newer image."
                 errs > 0 && unknown > 0 -> "$errs check(s) failed, $unknown skipped."
                 errs > 0 -> "$errs image check(s) failed. Retry later."
-                unknown == denominator -> "Unable to check digests for these images."
+                unknown == updates.size -> "Unable to check digests for these images."
                 else -> "All checked images are up to date."
             }
         }
@@ -1789,6 +1931,8 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
     private fun executeStackUpdate(stack: DockerStackItem) {
         val state = _uiState.value
         val epId = state.activeEndpointId ?: return
+        updateCheckJob?.cancel()
+        updateCheckJob = null
         runTaskWithProgress(
             title = "Update stack ${stack.name}",
             initialLine = "Preparing Compose redeploy via Portainer CE API...",
@@ -1798,45 +1942,56 @@ class HearthViewModel(app: Application) : AndroidViewModel(app) {
                     .map { it.id }
                     .toSet()
                 val nextUpdates = cur.imageUpdates - stackContainerIds
-                store.saveCachedDockerUpdates(epId, nextUpdates)
                 cur.copy(
                     imageUpdates = nextUpdates,
                     updateCheckStatus = formatUpdateCheckSummary(nextUpdates, cur.containers.size),
                 )
             },
         ) { onProgress ->
-            portainer.updateStackWithPull(
+            val msg = portainer.updateStackWithPull(
                 baseUrl = state.config.portainerUrl,
                 apiKey = state.secrets.portainerApiKey,
                 endpointId = epId,
                 stack = stack,
                 onProgress = onProgress,
             )
+            val remaining = _uiState.value.let { cur ->
+                val stackContainerIds = cur.containers
+                    .filter { it.composeProject.equals(stack.name, ignoreCase = true) }
+                    .map { it.id }
+                    .toSet()
+                cur.imageUpdates - stackContainerIds
+            }
+            store.saveCachedDockerUpdates(epId, remaining)
+            msg
         }
     }
 
     private fun executeContainerUpdate(container: DockerContainerItem) {
         val state = _uiState.value
         val epId = state.activeEndpointId ?: return
+        updateCheckJob?.cancel()
+        updateCheckJob = null
         runTaskWithProgress(
             title = "Update ${container.name}",
             initialLine = "Preparing safe pull and recreate...",
             onSuccess = { cur ->
                 val nextUpdates = cur.imageUpdates - container.id
-                store.saveCachedDockerUpdates(epId, nextUpdates)
                 cur.copy(
                     imageUpdates = nextUpdates,
                     updateCheckStatus = formatUpdateCheckSummary(nextUpdates, cur.containers.size),
                 )
             },
         ) { onProgress ->
-            portainer.recreateWithPull(
+            val msg = portainer.recreateWithPull(
                 baseUrl = state.config.portainerUrl,
                 apiKey = state.secrets.portainerApiKey,
                 endpointId = epId,
                 container = container,
                 onProgress = onProgress,
             )
+            store.saveCachedDockerUpdates(epId, _uiState.value.imageUpdates - container.id)
+            msg
         }
     }
 

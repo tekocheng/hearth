@@ -16,10 +16,7 @@ import java.net.URI
 import java.util.Base64
 
 class AdGuardClient(
-    private val connectionFactory: (URI) -> HttpURLConnection = { uri ->
-        (uri.toURL().openConnection() as? HttpURLConnection)
-            ?: throw IOException("Unsupported connection type.")
-    },
+    private val connectionFactory: (URI) -> HttpURLConnection = LabHttp.defaultConnectionFactory,
 ) {
     suspend fun fetchSummary(
         baseUrl: String,
@@ -200,7 +197,6 @@ class AdGuardClient(
             val avgMs = (stats.avgProcessingTime * 1000.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             return AdGuardSummary(
                 version = status.version,
-                running = status.running,
                 protectionEnabled = status.protectionEnabled,
                 disabledDurationMs = status.protectionDisabledDuration.coerceAtLeast(0L),
                 totalQueries = total,

@@ -8,6 +8,7 @@ import com.dev.hearth.data.model.OpenWrtSqmQueue
 import com.dev.hearth.data.network.LabHttp
 import com.dev.hearth.data.network.OpenWrtUbusClient
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +30,16 @@ internal class OpenWrtActions(
         val firewall: Result<OpenWrtFirewallSnapshot>,
     )
 
+    private var refreshJob: Job? = null
+
+    fun cancelRefresh() {
+        refreshJob?.cancel()
+        refreshJob = null
+    }
+
     fun refreshOverview() {
+        refreshJob?.cancel()
+        refreshJob = null
         val cfg = uiState.value.config
         val sec = uiState.value.secrets
         if (cfg.openWrtUbusUrl.isBlank() || sec.openWrtPassword.isBlank()) {
@@ -50,7 +60,8 @@ internal class OpenWrtActions(
             }
             return
         }
-        scope.launch {
+        val job = scope.launch {
+            val myJob = coroutineContext[Job]
             uiState.update {
                 it.copy(
                     openWrtLoading = true,
@@ -81,6 +92,7 @@ internal class OpenWrtActions(
                     }
                     OpenWrtSnapshot(bJob.await(), iJob.await(), dJob.await(), sJob.await(), fJob.await())
                 }
+                if (refreshJob !== myJob) return@launch
                 uiState.update {
                     it.copy(
                         openWrtBoard = snap.board,
@@ -99,6 +111,7 @@ internal class OpenWrtActions(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
+                if (refreshJob !== myJob) return@launch
                 uiState.update {
                     it.copy(
                         openWrtLoading = false,
@@ -106,6 +119,10 @@ internal class OpenWrtActions(
                     )
                 }
             }
+        }
+        refreshJob = job
+        job.invokeOnCompletion {
+            if (refreshJob === job) refreshJob = null
         }
     }
 

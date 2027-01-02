@@ -159,7 +159,9 @@ data class HearthSecrets(
     val armbianSshKeyPassphrase: String = "",
     val openWrtSshPrivateKey: String = "",
     val openWrtSshKeyPassphrase: String = "",
-)
+) {
+    override fun toString(): String = "HearthSecrets(***)"
+}
 
 data class DeviceReachability(
     val kind: DeviceKind,
@@ -202,7 +204,6 @@ data class DockerContainerItem(
 data class DockerDiskSummary(
     val totalImages: Int,
     val unusedImages: Int,
-    val totalBytes: Long,
     val reclaimableBytes: Long,
 )
 
@@ -230,7 +231,6 @@ data class PiholeSummary(
 
 data class AdGuardSummary(
     val version: String,
-    val running: Boolean,
     val protectionEnabled: Boolean,
     val disabledDurationMs: Long,
     val totalQueries: Long,
@@ -273,7 +273,6 @@ data class OpenWrtSqmQueue(
     val downloadKbps: Int,
     val uploadKbps: Int,
     val qdisc: String,
-    val script: String,
 )
 
 data class OpenWrtDhcpPool(
@@ -356,7 +355,6 @@ data class DiscoveryCandidate(
 )
 
 data class NetworkHint(
-    val localIpv4: String? = null,
     val subnetPrefix: String? = null,
     val gatewayIpv4: String? = null,
     val dnsServers: List<String> = emptyList(),
@@ -416,7 +414,6 @@ data class PiholeSessionDto(
     val totp: Boolean = false,
     val sid: String? = null,
     val csrf: String? = null,
-    val validity: Long = 0L,
     val message: String? = null,
 )
 
@@ -437,7 +434,6 @@ data class PiholeQueriesDto(
 @Serializable
 data class PiholeClientsDto(
     val active: Int = 0,
-    val total: Int = 0,
 )
 
 @Serializable
@@ -512,7 +508,9 @@ data class BackupSecretsDto(
     val armbianSshKeyPassphrase: String = "",
     val openWrtSshPrivateKey: String = "",
     val openWrtSshKeyPassphrase: String = "",
-)
+) {
+    override fun toString(): String = "BackupSecretsDto(***)"
+}
 
 @Serializable
 data class BackupNotificationsDto(

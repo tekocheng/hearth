@@ -35,6 +35,9 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 object SshSessionHub {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Serialize SSH writes so rapid keystrokes and shortcut taps always arrive in order.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val writeDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val client = ArmbianSshClient()
     private val buffer = TerminalTextBuffer()
     private val sessionLock = Any()
@@ -96,6 +99,18 @@ object SshSessionHub {
                             false
                         } else {
                             activeSession = live
+                            synchronized(buffer) { buffer.clear() }
+                            flushScheduled.set(false)
+                            _state.value = SshTerminalState(
+                                targetLabel = target.display,
+                                initialCommand = initialCommand,
+                                connecting = false,
+                                connected = true,
+                                awaitingTrust = false,
+                                output = "",
+                                styledOutput = emptyList(),
+                                error = null,
+                            )
                             true
                         }
                     }
@@ -104,19 +119,9 @@ object SshSessionHub {
                         return@launch
                     }
                     prevSession?.close()
-                    synchronized(buffer) { buffer.clear() }
-                    flushScheduled.set(false)
-                    _state.value = SshTerminalState(
-                        targetLabel = target.display,
-                        initialCommand = initialCommand,
-                        connecting = false,
-                        connected = true,
-                        awaitingTrust = false,
-                        output = "",
-                        styledOutput = emptyList(),
-                        error = null,
-                    )
-                    appContext?.let { SshKeepAliveService.start(it, target.display) }
+                    if (synchronized(sessionLock) { activeSession === live }) {
+                        appContext?.let { SshKeepAliveService.start(it, target.display) }
+                    }
                     live.startReading(
                         onChunk = { chunk ->
                             if (synchronized(sessionLock) { activeSession === live }) {
@@ -187,7 +192,7 @@ object SshSessionHub {
 
     fun sendRaw(bytes: ByteArray) {
         val session = synchronized(sessionLock) { activeSession } ?: return
-        scope.launch {
+        scope.launch(writeDispatcher) {
             runCatching { session.sendBytes(bytes) }.onFailure { err ->
                 val cleared = synchronized(sessionLock) {
                     if (activeSession === session) {
@@ -198,6 +203,7 @@ object SshSessionHub {
                     }
                 }
                 if (cleared) {
+                    session.close()
                     _state.update { it.copy(connected = false, error = err.message) }
                     appContext?.let(SshKeepAliveService::stop)
                 }
@@ -229,7 +235,8 @@ object SshSessionHub {
             pendingInitialCommand = null
         }
         oldJob?.cancel()
-        oldSession?.close()
+        // Close JSch socket off the main thread to avoid NetworkOnMainThreadException and UI stalls.
+        oldSession?.let { s -> scope.launch { s.close() } }
         _state.update {
             it.copy(
                 connecting = false,
@@ -271,6 +278,11 @@ class SshKeepAliveService : Service() {
                         startForeground(NOTIFICATION_ID, notification)
                     }
                 }.onFailure {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                if (!SshSessionHub.state.value.connected) {
+                    stopForegroundCompat()
                     stopSelf()
                     return START_NOT_STICKY
                 }

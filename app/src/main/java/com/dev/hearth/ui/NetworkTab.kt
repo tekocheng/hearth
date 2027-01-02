@@ -81,6 +81,16 @@ fun NetworkTab(
         ).filter { it.second.isNotBlank() }
     }
 
+    val staticLeaseByMac = remember(state.openWrtStaticLeases) {
+        buildMap {
+            state.openWrtStaticLeases.forEach { staticLease ->
+                if (staticLease.mac.isNotBlank()) put(staticLease.mac.lowercase(), staticLease)
+                staticLease.extraMacs.forEach { extra ->
+                    if (extra.isNotBlank()) put(extra.lowercase(), staticLease)
+                }
+            }
+        }
+    }
     val filteredLeases = remember(state.dhcpLeases, state.dhcpQuery) {
         val q = state.dhcpQuery.trim().lowercase()
         if (q.isEmpty()) state.dhcpLeases
@@ -290,9 +300,7 @@ fun NetworkTab(
                                             color = cs.outlineVariant.copy(alpha = 0.45f),
                                         )
                                     }
-                                    val existingStatic = state.openWrtStaticLeases.firstOrNull {
-                                        it.mac.equals(lease.macAddress, ignoreCase = true)
-                                    }
+                                    val existingStatic = staticLeaseByMac[lease.macAddress.lowercase()]
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()

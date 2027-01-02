@@ -19,10 +19,7 @@ object GitHubAccessGate {
     suspend fun verifyToken(
         rawToken: String,
         expectedUserId: Long = ALLOWED_GITHUB_USER_ID,
-        connectionFactory: (URI) -> HttpURLConnection = { uri ->
-            (uri.toURL().openConnection() as? HttpURLConnection)
-                ?: throw IOException("Unsupported connection type.")
-        },
+        connectionFactory: (URI) -> HttpURLConnection = LabHttp.defaultConnectionFactory,
     ): String = withContext(Dispatchers.IO) {
         val token = rawToken.trim()
         if (token.isEmpty() || token.any { it.isWhitespace() }) {

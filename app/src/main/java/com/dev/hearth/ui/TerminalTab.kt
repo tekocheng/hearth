@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,12 +52,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,6 +79,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,23 +101,38 @@ import com.dev.hearth.data.storage.HearthStore
 import com.dev.hearth.ui.theme.LocalLabSemanticColors
 import com.dev.hearth.ui.theme.resolveTerminalAnsiColor
 
-internal data class QuickCommand(val title: String, val note: String, val command: String)
+internal data class QuickCommand(
+    val title: String,
+    val note: String,
+    val command: String,
+    val requiresConfirm: Boolean = false,
+)
+
+private val PASSWORD_PROMPT_REGEX = Regex("""(?i)(password|passphrase|pin)[^:\n]*:\s*$""")
+
+internal fun isPasswordPromptActive(output: String): Boolean {
+    val lastLine = output.lineSequence().lastOrNull { it.isNotBlank() } ?: return false
+    return PASSWORD_PROMPT_REGEX.containsMatchIn(lastLine)
+}
 
 internal val ARMBIAN_COMMANDS = listOf(
     QuickCommand(
         title = "Upgrade Armbian",
         note = "Runs the official Armbian updater (interactive, requires confirmation over SSH).",
         command = "armbian-upgrade",
+        requiresConfirm = true,
     ),
     QuickCommand(
         title = "Update apt packages",
         note = "Refreshes Debian/Armbian package lists and upgrades installed packages.",
         command = "sudo apt update && sudo apt upgrade -y",
+        requiresConfirm = true,
     ),
     QuickCommand(
         title = "Update Portainer (Watchtower)",
         note = "One-shot helper container to replace the Portainer image.",
         command = "docker run --rm -v /var/run/docker.sock:/var/run/docker.sock nickfedor/watchtower --run-once --cleanup portainer",
+        requiresConfirm = true,
     ),
     QuickCommand(
         title = "Check disk usage on /",
@@ -155,6 +176,7 @@ internal val OPENWRT_COMMANDS = listOf(
         title = "Update apk index",
         note = "Refreshes OpenWrt package lists (apk, not opkg).",
         command = "apk update",
+        requiresConfirm = true,
     ),
     QuickCommand(
         title = "Dump ubus interfaces",
@@ -233,8 +255,12 @@ fun TerminalTab(
     var input by remember { mutableStateOf("") }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showQuickSheet by remember { mutableStateOf(false) }
-    var fontSizeSp by remember(state.terminalFontSizeSp) { mutableStateOf(state.terminalFontSizeSp) }
+    // Keep one stable MutableState so pointerInput(Unit) never writes into an orphaned state after the first zoom.
+    var fontSizeSp by remember { mutableFloatStateOf(state.terminalFontSizeSp) }
     var pinching by remember { mutableStateOf(false) }
+    LaunchedEffect(state.terminalFontSizeSp) {
+        if (!pinching) fontSizeSp = state.terminalFontSizeSp
+    }
     val vScroll = rememberScrollState()
 
     val notifLauncher = rememberLauncherForActivityResult(
@@ -291,9 +317,11 @@ fun TerminalTab(
         else -> "Disconnected" to cs.onSurfaceVariant
     }
 
+    val maskingPassword = remember(ssh.output) { isPasswordPromptActive(ssh.output) }
+
     fun submitInput(cmd: String) {
         if (!ssh.connected) return
-        vm.sendSshLine(cmd, recordHistory = true)
+        vm.sendSshLine(cmd, recordHistory = !maskingPassword)
         input = ""
     }
 
@@ -589,7 +617,7 @@ fun TerminalTab(
                     OpsQuietButton(
                         text = "Reconnect",
                         color = cs.onErrorContainer,
-                        onClick = { connectWithNotif(ssh.initialCommand) },
+                        onClick = { connectWithNotif(null) },
                     )
                 }
             }
@@ -636,7 +664,11 @@ fun TerminalTab(
                     singleLine = true,
                     placeholder = {
                         Text(
-                            if (ssh.connected) "Type command" else "Connect SSH to type",
+                            when {
+                                !ssh.connected -> "Connect SSH to type"
+                                maskingPassword -> "Enter password (hidden)"
+                                else -> "Type command"
+                            },
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             color = cs.onSurfaceVariant,
                         )
@@ -645,7 +677,12 @@ fun TerminalTab(
                         fontFamily = FontFamily.Monospace,
                         color = cs.onSurface,
                     ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    visualTransformation = if (maskingPassword) PasswordVisualTransformation() else VisualTransformation.None,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Send,
+                        autoCorrectEnabled = !maskingPassword,
+                        keyboardType = if (maskingPassword) KeyboardType.Password else KeyboardType.Text,
+                    ),
                     keyboardActions = KeyboardActions(onSend = { submitInput(input) }),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = cs.primary,
@@ -775,73 +812,186 @@ fun TerminalTab(
     }
 
     if (showQuickSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showQuickSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = cs.surfaceContainerLow,
+        QuickCommandsSheet(
+            title = "${activeProfile.label} quick commands",
+            commands = quickCommands,
+            onRunCommand = { item ->
+                if (ssh.connected) vm.sendSshLine(item.command, recordHistory = true)
+                else connectWithNotif(item.command)
+            },
+            onOpenExternalSsh = {
+                HearthFormat.openSshClient(context, rawSshTarget, fallbackUrl)
+                    .onFailure { err -> vm.postNotice(err.message ?: "Failed to open SSH app.") }
+            },
+            onDismiss = { showQuickSheet = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun QuickCommandsSheet(
+    title: String,
+    commands: List<QuickCommand>,
+    onRunCommand: (QuickCommand) -> Unit,
+    onOpenExternalSsh: () -> Unit,
+    onDismiss: () -> Unit,
+    subtitle: String? = null,
+    primaryActionLabel: String? = null,
+    onPrimaryAction: (() -> Unit)? = null,
+) {
+    val cs = MaterialTheme.colorScheme
+    var pendingConfirm by remember { mutableStateOf<QuickCommand?>(null) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = cs.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 18.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 18.dp, end = 18.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("${activeProfile.label} quick commands", style = MaterialTheme.typography.titleLarge)
-                OpsPanel(modifier = Modifier.weight(1f, fill = false)) {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        quickCommands.forEachIndexed { idx, item ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        showQuickSheet = false
-                                        if (ssh.connected) vm.sendSshLine(item.command, recordHistory = true)
-                                        else connectWithNotif(item.command)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            OpsPanel(modifier = Modifier.weight(1f, fill = false)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    commands.forEachIndexed { idx, item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (item.requiresConfirm) {
+                                        pendingConfirm = item
+                                    } else {
+                                        onDismiss()
+                                        onRunCommand(item)
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(item.title, style = MaterialTheme.typography.titleSmall)
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = cs.surfaceContainerLow,
-                                ) {
-                                    Text(
-                                        item.command,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.5.sp,
-                                        ),
-                                        color = cs.primary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
                                 }
-                                Text(item.note, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                            }
-                            if (idx < quickCommands.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    color = cs.outlineVariant.copy(alpha = 0.45f),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Run over SSH",
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = cs.surfaceContainerLow,
+                            ) {
+                                Text(
+                                    text = item.command,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                    color = cs.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                            Text(item.note, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                        if (idx < commands.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = cs.outlineVariant.copy(alpha = 0.45f),
+                            )
                         }
                     }
                 }
-                OpsQuietButton(
-                    text = "Open external SSH app",
+            }
+            if (!primaryActionLabel.isNullOrBlank() && onPrimaryAction != null) {
+                OpsPrimaryButton(
+                    text = primaryActionLabel,
                     icon = Icons.Rounded.Terminal,
                     onClick = {
-                        showQuickSheet = false
-                        HearthFormat.openSshClient(context, rawSshTarget, fallbackUrl)
-                            .onFailure { err -> vm.postNotice(err.message ?: "Failed to open SSH app.") }
+                        onDismiss()
+                        onPrimaryAction()
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            OpsQuietButton(
+                text = "Open external SSH app",
+                icon = Icons.Rounded.Terminal,
+                onClick = {
+                    onDismiss()
+                    onOpenExternalSsh()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
+    }
+    pendingConfirm?.let { cmd ->
+        AlertDialog(
+            onDismissRequest = { pendingConfirm = null },
+            title = { Text("Run ${cmd.title}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = cmd.note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = cs.surfaceContainerLow,
+                    ) {
+                        Text(
+                            text = cmd.command,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                            ),
+                            color = cs.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                OpsPrimaryButton(
+                    text = "Run",
+                    onClick = {
+                        pendingConfirm = null
+                        onDismiss()
+                        onRunCommand(cmd)
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirm = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 

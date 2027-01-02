@@ -83,9 +83,14 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        AppLockHelper.endExternalPicker()
+    }
+
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations && !AppLockHelper.isAuthInFlight) {
+        if (!isChangingConfigurations && !AppLockHelper.isAuthInFlight && !AppLockHelper.isExternalPickerInFlight) {
             vm.onAppBackground(AppLockHelper.elapsedRealtimeMs())
             autoPromptedForLock = false
         }

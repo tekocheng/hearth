@@ -65,6 +65,7 @@ class SshLiveSession(
     val target: SshTarget,
 ) : Closeable {
     private val closed = AtomicBoolean(false)
+    @Volatile
     private var readerThread: Thread? = null
 
     val isConnected: Boolean
@@ -129,7 +130,7 @@ class ArmbianSshClient {
         credentials: SshCredentials,
         knownHost: SshKnownHost?,
     ): String = withContext(Dispatchers.IO) {
-        val session = connectAuthenticatedSession(target, credentials, knownHost)
+        val session = connectAuthenticatedSession(target, credentials, knownHost, readTimeoutMs = CONNECT_TIMEOUT_MS)
         var channel: ChannelExec? = null
         try {
             channel = session.openChannel("exec") as ChannelExec
@@ -157,13 +158,14 @@ class ArmbianSshClient {
         credentials: SshCredentials,
         knownHost: SshKnownHost?,
     ): String = withContext(Dispatchers.IO) {
-        val session = connectAuthenticatedSession(target, credentials, knownHost)
+        val session = connectAuthenticatedSession(target, credentials, knownHost, readTimeoutMs = CONNECT_TIMEOUT_MS)
         var channel: ChannelExec? = null
         val outBuf = ByteArrayOutputStream()
         val errBuf = ByteArrayOutputStream()
         try {
             channel = session.openChannel("exec") as ChannelExec
-            channel.setCommand("systemctl reboot || sudo -n reboot || reboot")
+            // Select command by UID so non-root sudo reboot is not poisoned by prior systemctl polkit stderr.
+            channel.setCommand("""if [ "$(id -u)" -eq 0 ]; then systemctl reboot 2>/dev/null || reboot; else sudo -n reboot; fi""")
             channel.setOutputStream(outBuf)
             channel.setErrStream(errBuf)
             channel.connect(CONNECT_TIMEOUT_MS)
@@ -229,6 +231,7 @@ class ArmbianSshClient {
         target: SshTarget,
         credentials: SshCredentials,
         knownHost: SshKnownHost?,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
     ): Session {
         validateCredentials(credentials)
         val jsch = JSch()
@@ -278,7 +281,7 @@ class ArmbianSshClient {
             "PreferredAuthentications",
             if (credentials.authMode == SshAuthMode.PASSWORD) "password,keyboard-interactive" else "publickey",
         )
-        session.timeout = READ_TIMEOUT_MS
+        session.timeout = readTimeoutMs
         session.setServerAliveInterval(KEEPALIVE_INTERVAL_MS)
         session.setServerAliveCountMax(3)
 

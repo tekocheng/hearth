@@ -8,6 +8,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -37,6 +39,7 @@ object RegistryUpdateChecker {
     suspend fun checkImageUpdate(
         imageName: String,
         localRepoDigests: List<String>,
+        connectionFactory: (URI) -> HttpURLConnection = LabHttp.defaultConnectionFactory,
     ): ImageUpdateInfo = withContext(Dispatchers.IO) {
         val target = parseRegistryTarget(imageName)
             ?: return@withContext ImageUpdateInfo(
@@ -50,7 +53,7 @@ object RegistryUpdateChecker {
             )
         }
         try {
-            val remoteDigest = fetchRemoteDigest(target)
+            val remoteDigest = fetchRemoteDigest(target, connectionFactory)
             compareLocalAndRemote(localRepoDigests, remoteDigest)
         } catch (ce: CancellationException) {
             throw ce
@@ -62,46 +65,56 @@ object RegistryUpdateChecker {
         }
     }
 
-    private fun fetchRemoteDigest(target: RegistryTarget): String {
+    private fun fetchRemoteDigest(
+        target: RegistryTarget,
+        connectionFactory: (URI) -> HttpURLConnection,
+    ): String {
         val encRepo = target.repository.split('/').joinToString("/") { LabHttp.encodePathSegment(it) }
         val encTag = LabHttp.encodePathSegment(target.tag)
         val manifestUrl = "https://${target.registryHost}/v2/$encRepo/manifests/$encTag"
         val baseHeaders = mapOf("Accept" to MANIFEST_ACCEPT)
 
-        LabHttp.execute(
+        val (retryUrl, wwwAuth) = LabHttp.execute(
             url = manifestUrl,
             method = "HEAD",
             headers = baseHeaders,
             connectTimeoutMs = 8_000,
             readTimeoutMs = 12_000,
+            connectionFactory = connectionFactory,
         ).use { resp ->
             if (resp.isSuccessful) {
                 return extractValidDigest(resp.header("Docker-Content-Digest"))
             }
             if (resp.code == 429) throw IOException("Registry rate limit (HTTP 429)")
             if (resp.code != 401) throw IOException("Registry HTTP ${resp.code}")
+            // Retry against finalUri so cross-origin redirects (e.g. lscr.io -> ghcr.io) keep Authorization.
+            resp.finalUri.toString() to resp.header("WWW-Authenticate").orEmpty()
+        }
 
-            val challenge = parseBearerChallenge(resp.header("WWW-Authenticate").orEmpty())
-                ?: throw IOException("Registry requires authentication")
-            val token = fetchAnonymousBearerToken(challenge)
-            LabHttp.execute(
-                url = manifestUrl,
-                method = "HEAD",
-                headers = baseHeaders + ("Authorization" to "Bearer $token"),
-                connectTimeoutMs = 8_000,
-                readTimeoutMs = 12_000,
-            ).use { authed ->
-                if (authed.code == 429) throw IOException("Registry rate limit (HTTP 429)")
-                if (authed.code == 401 || authed.code == 403) {
-                    throw IOException("Private image or registry credentials required")
-                }
-                if (!authed.isSuccessful) throw IOException("Registry HTTP ${authed.code}")
-                return extractValidDigest(authed.header("Docker-Content-Digest"))
+        val challenge = parseBearerChallenge(wwwAuth)
+            ?: throw IOException("Registry requires authentication")
+        val token = fetchAnonymousBearerToken(challenge, connectionFactory)
+        LabHttp.execute(
+            url = retryUrl,
+            method = "HEAD",
+            headers = baseHeaders + ("Authorization" to "Bearer $token"),
+            connectTimeoutMs = 8_000,
+            readTimeoutMs = 12_000,
+            connectionFactory = connectionFactory,
+        ).use { authed ->
+            if (authed.code == 429) throw IOException("Registry rate limit (HTTP 429)")
+            if (authed.code == 401 || authed.code == 403) {
+                throw IOException("Private image or registry credentials required")
             }
+            if (!authed.isSuccessful) throw IOException("Registry HTTP ${authed.code}")
+            return extractValidDigest(authed.header("Docker-Content-Digest"))
         }
     }
 
-    private fun fetchAnonymousBearerToken(challenge: BearerChallenge): String {
+    private fun fetchAnonymousBearerToken(
+        challenge: BearerChallenge,
+        connectionFactory: (URI) -> HttpURLConnection,
+    ): String {
         val queryParts = buildList {
             if (!challenge.service.isNullOrBlank()) {
                 add("service=${LabHttp.encodeQueryComponent(challenge.service)}")
@@ -117,6 +130,7 @@ object RegistryUpdateChecker {
             url = tokenUrl,
             connectTimeoutMs = 8_000,
             readTimeoutMs = 12_000,
+            connectionFactory = connectionFactory,
         ).use { resp ->
             val body = resp.readBoundedString(MAX_TOKEN_BYTES, "registry token")
             if (!resp.isSuccessful) throw IOException("Registry token HTTP ${resp.code}")
